@@ -381,7 +381,7 @@ try {
       await openSettings();
       await family.getByRole('button',{name:'Customize home',exact:true}).tap();
       const setup = family.getByRole('dialog',{name:'Customize home',exact:true});
-      await setup.getByText('Appearance',{exact:true}).tap();
+      await setup.getByText('Shared appearance settings',{exact:true}).tap();
       await setup.getByText('Shared photos',{exact:true}).tap();
       const photoName = setup.getByLabel('Photo name',{exact:true});
       const photoField = setup.getByLabel('Local image path',{exact:true});
@@ -404,7 +404,7 @@ try {
         { id:addedId, name:'Night photo', path:'/local/fixture/night.webp' });
       await openSettings();
       await family.getByRole('button',{name:'Customize home',exact:true}).tap();
-      await setup.getByText('Appearance',{exact:true}).tap();
+      await setup.getByText('Shared appearance settings',{exact:true}).tap();
       await setup.getByText('Shared photos',{exact:true}).tap();
       await setup.getByLabel('Shared wallpaper',{exact:true}).selectOption(addedId);
       await setup.getByRole('button',{name:'Remove photo',exact:true}).tap();

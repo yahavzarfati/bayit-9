@@ -1,6 +1,6 @@
 import {
   availableAutomaticToolbarKinds, dashboardToolbarEntries, discoverRooms, generateDashboard, hasDynamicPresenceIcon, isCompactAutomationActions, isCompactToolbarStatus, isReadingCards, isToolbarLightTile, isVacuumProgramAction, LOCAL_ROUTE,
-  isToolbarReadoutEntity, isToolbarReadouts, isWeatherReadingsList, normalizeOverviewDiscovery, normalizeRoomVacuumSummary,
+  isToolbarReadoutEntity, isToolbarReadouts, isWeatherReadingsList, normalizeOverviewDiscovery, normalizeRoomIcon, normalizeRoomVacuumSummary,
   normalizeToolbarReadout, normalizeWeatherStatus, overviewSectionOptions, roomPanelOptions, ROOM_VACUUM_SUMMARY_DOMAINS,
   securityReadoutLabelStates, selectableRoomEntities, sensorComparisonMaxHours, sensorComparisonOptions,
   SENSOR_COMPARISON_INTERVALS, supportsSensorComparison,
@@ -8,8 +8,8 @@ import {
   supportsOverviewActivityList, supportsToolbarCompactHistory, supportsOverviewLightsOff, supportsStackedToolbarLocks,
   supportsSecurityDangerAction, supportsToolbarPanelIcon, supportsToolbarReadouts, supportsToolbarVacuumSummary,
   supportsWeatherReadingsList, supportsWeatherStatus, TOOLBAR_KINDS, TOOLBAR_ROLE_DOMAINS,
-  TOOLBAR_ROLES, TOOLBAR_SECTION_KINDS,
-  toolbarPlacement, usesRoomPopupPosition,
+  TOOLBAR_OVERRIDE_KINDS, TOOLBAR_ROLES, TOOLBAR_SECTION_KINDS,
+  toolbarOverrideEntry, toolbarPlacement, usesRoomPopupPosition,
 } from './strategy-model.js';
 import { normalizeOrefMap, OREF_MAP_ASPECT_RATIOS, OREF_MAP_DEFAULTS } from './oref-alert-map.js';
 import { sameVacuumDevice } from './vacuum-map.js';
@@ -17,17 +17,18 @@ import { normalizeMediaStage } from './now-playing.js';
 import { normalizeMediaRemote } from './media-device-support.mjs';
 import { normalizeCalendarAgenda, supportsDailyForecast } from './calendar-agenda.js';
 import { createPopupRouteId } from './popup-routes.js';
+import { createIconKeyboard, iconKeyboardStyles } from './icon-keyboard.js';
 
 const WORDS = {
   en: {
     layout: 'Toolbar layout', automatic: 'Automatic', custom: 'Custom',
     empty: 'Add the first toolbar button.', buttons: 'Toolbar buttons', addButton: 'Add button',
     buttonType: 'Button type', editButton: 'Edit toolbar button', label: 'Button label', icon: 'Icon',
+    panelUnavailable: 'This panel is no longer available to edit.',
     dynamicPresenceIcon: 'Change icon with the number of people at home',
     localPath: 'Home Assistant path', invalidPath: 'Use a local path such as /config/areas.',
-    invalidIcon: 'Use an icon name such as mdi:home.',
     up: 'Move up', down: 'Move down', remove: 'Remove', choose: 'Choose…',
-    placement: 'Show in', toolbarPlace: 'Toolbar', settingsPlace: 'Settings', linkedPlace: 'Linked only',
+    placement: 'Show in', toolbarPlace: 'Toolbar', settingsPlace: 'Screens', linkedPlace: 'Linked only',
     roomPopupPosition: 'Use the room popup position',
     panelContents: 'Panel contents', deviceList: 'Selected devices', grouped: 'Sections',
     scope: 'Devices', addEntity: 'Add device', entity: 'Device', noDevices: 'No devices selected.',
@@ -110,11 +111,11 @@ const WORDS = {
     layout: 'פריסת הסרגל', automatic: 'אוטומטית', custom: 'התאמה אישית',
     empty: 'הוסיפו את הכפתור הראשון לסרגל.', buttons: 'כפתורי הסרגל', addButton: 'הוספת כפתור',
     buttonType: 'סוג הכפתור', editButton: 'עריכת כפתור בסרגל', label: 'תווית הכפתור', icon: 'סמל',
+    panelUnavailable: 'החלונית הזו כבר אינה זמינה לעריכה.',
     dynamicPresenceIcon: 'שינוי הסמל לפי מספר הנוכחים בבית',
     localPath: 'נתיב ב־Home Assistant', invalidPath: 'הזינו נתיב מקומי, למשל ‎/config/areas‎.',
-    invalidIcon: 'הזינו שם סמל, למשל ‎mdi:home‎.',
     up: 'הזזה למעלה', down: 'הזזה למטה', remove: 'הסרה', choose: 'בחירה…',
-    placement: 'מקום הצגה', toolbarPlace: 'סרגל', settingsPlace: 'הגדרות', linkedPlace: 'דרך קישורים בלבד',
+    placement: 'מקום הצגה', toolbarPlace: 'סרגל', settingsPlace: 'מסכים', linkedPlace: 'דרך קישורים בלבד',
     roomPopupPosition: 'פתיחה במיקום של חלונית חדר',
     panelContents: 'תוכן החלונית', deviceList: 'מכשירים נבחרים', grouped: 'קבוצות',
     scope: 'מכשירים', addEntity: 'הוספת מכשיר', entity: 'מכשיר', noDevices: 'אין מכשירים שנבחרו.',
@@ -200,7 +201,6 @@ const sectionDefaults = {
   automations: 'actions', security: 'status', presence: 'people', weather: 'forecast', energy: 'electricity',
   sensors: 'readings', media: 'media', vacuum: 'vacuum', calendar: 'devices',
 };
-const iconPattern = /^mdi:[a-z0-9-]+$/;
 const entityId = item => typeof item === 'string' ? item : item?.entity;
 let fieldId = 0;
 
@@ -250,15 +250,24 @@ function patch(item, edits) {
 
 function automaticEntries(config, hass) {
   const card = generateDashboard({ ...config, toolbar: undefined }, hass).views[0].cards[0];
-  return availableAutomaticToolbarKinds(card, hass).map(kind => ({
+  return availableAutomaticToolbarKinds(card, hass).map(kind => toolbarOverrideEntry(config, kind) ?? ({
     kind, id: kind, ...(kind === 'presence' && { presence_dynamic_icon: true }),
   }));
 }
 
-export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange, viewState = {} }) {
+export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange, onOverridesChange, viewState = {}, target }) {
   const words = WORDS[locale] ?? WORDS.en;
   const panelContentsDrafts = viewState.panelContentsDrafts ??= new Map();
-  const existingIds = new Map((dashboardToolbarEntries(config) ?? []).map(({ entry, id }) => [entry, id]));
+  const automatic = target?.automatic === true;
+  const authored = dashboardToolbarEntries(config) ?? [];
+  const selected = target && !automatic && authored.find(({ entry, id }) => id === target.id && entry.kind === target.kind);
+  const automaticEntry = automatic && target.id === target.kind && TOOLBAR_OVERRIDE_KINDS.has(target.kind)
+    ? toolbarOverrideEntry(config, target.kind) ?? { kind:target.kind, id:target.kind }
+    : undefined;
+  const sourceIndex = selected ? config.toolbar.indexOf(selected.entry) : -1;
+  let selectedDraft = automaticEntry ? patch(automaticEntry, { kind:undefined, id:undefined, placement:undefined })
+    : selected ? { ...selected.entry, id:selected.id } : undefined;
+  const existingIds = new Map(authored.map(({ entry, id }) => [entry, id]));
   const taken = new Set(existingIds.values());
   let toolbar = Array.isArray(config.toolbar) ? config.toolbar
     .filter(entry => TOOLBAR_KINDS.has(entry?.kind))
@@ -267,16 +276,22 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
       const id = existingIds.get(entry) ?? createPopupRouteId('toolbar-', taken);
       taken.add(id);
       return { ...structuredClone(entry), id };
-    })
-    .map(entry => Array.isArray(entry.sections) ? {
-      ...entry,
-      sections: entry.sections.flatMap(section => {
-        if (!TOOLBAR_SECTION_KINDS.has(section?.kind)) return [];
-        if (Array.isArray(section.entities)) return [section];
-        return overviewSectionOptions(entry.kind, section).discover ? [{ ...section, entities: [] }] : [];
-      }),
-    } : entry) : undefined;
+    }) : undefined;
+  if (automaticEntry) toolbar = [...(toolbar ?? []), structuredClone(automaticEntry)];
+  toolbar = toolbar?.map(entry => Array.isArray(entry.sections) ? {
+    ...entry,
+    sections: entry.sections.flatMap(section => {
+      if (!TOOLBAR_SECTION_KINDS.has(section?.kind)) return [];
+      if (Array.isArray(section.entities)) return [section];
+      return overviewSectionOptions(entry.kind, section).discover ? [{ ...section, entities: [] }] : [];
+    }),
+  } : entry);
   let entryIndex = toolbar?.[viewState.entryIndex] ? viewState.entryIndex : 0;
+  if (target) {
+    if (automaticEntry) entryIndex = toolbar.length - 1;
+    else if (selected) entryIndex = toolbar.findIndex(item => item.id === selected.id);
+    else entryIndex = -1;
+  }
   let sectionIndex = toolbar?.[entryIndex]?.sections?.[viewState.sectionIndex] ? viewState.sectionIndex : 0;
   let editedEntity = viewState.editedEntity;
   const available = new Map(selectableRoomEntities(config, hass).map(item => [item.entity, item]));
@@ -291,12 +306,22 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
   const displayName = item => item?.name || available.get(entityId(item))?.name || entityId(item);
 
   function commit(renderAgain = false, focusKey) {
-    onChange(toolbar === undefined ? undefined : structuredClone(toolbar));
+    if (automatic) {
+      const saved = config.toolbar_overrides;
+      const overrides = saved && typeof saved === 'object' && !Array.isArray(saved) ? { ...saved } : {};
+      if (Object.keys(selectedDraft).length) overrides[target.kind] = selectedDraft;
+      else delete overrides[target.kind];
+      onOverridesChange(Object.keys(overrides).length ? structuredClone(overrides) : undefined);
+    } else if (target) {
+      const updated = config.toolbar.map((entry, index) => index === sourceIndex ? selectedDraft : entry);
+      onChange(structuredClone(updated));
+    } else onChange(toolbar === undefined ? undefined : structuredClone(toolbar));
     if (renderAgain) render(focusKey);
   }
 
   function changeEntry(edits, structural, focusKey) {
     toolbar[entryIndex] = patch(toolbar[entryIndex], edits);
+    if (target) selectedDraft = patch(selectedDraft, edits);
     commit(structural, focusKey);
   }
 
@@ -309,6 +334,12 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
   function nameControl(control, key, text) {
     control.setAttribute('aria-label', words[key] + ' · ' + text);
     control.title = control.getAttribute('aria-label');
+  }
+
+  function editHeading(text, group, tag = 'h3') {
+    const heading = node(tag, { textContent: text, tabIndex: -1 });
+    heading.dataset.toolbarFocus = group + '-details';
+    return heading;
   }
 
   function renameItem(group, index, text) {
@@ -368,9 +399,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
     }
     input.addEventListener('change', sync);
     sync();
-    const wrapper = node('div', { className: 'toolbar-editor-add' }, [field(title, input), action]);
-    if (barrier) wrapper.append(extra);
-    return wrapper;
+    return node('div', { className: 'toolbar-editor-add' }, [field(title, input), ...(barrier ? [extra] : []), action]);
   }
 
   function textField(text, value, update, { maxLength = 80, pattern, placeholder = '', error = '', dir } = {}) {
@@ -390,18 +419,13 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
     return { field: label, input };
   }
 
-  function iconField(value, update, { label = words.icon, placeholder = 'mdi:home' } = {}) {
-    const control = textField(label, value, update,
-      { pattern: iconPattern, error: words.invalidIcon, placeholder, dir: 'ltr' });
-    const sample = node('span', { className: 'toolbar-editor-icon' });
-    sample.setAttribute('aria-hidden', 'true');
-    const glyph = node('ha-icon');
-    sample.append(glyph);
-    const paint = () => glyph.setAttribute('icon', iconPattern.test(control.input.value.trim()) ? control.input.value.trim() : 'mdi:shape-outline');
-    control.input.addEventListener('input', paint);
-    paint();
-    return node('div', { className: 'toolbar-editor-icon-row' }, [control.field, sample]);
+  function iconPicker(value, update, { label = words.icon, fallback = 'mdi:home-outline' } = {}) {
+    return createIconKeyboard({
+      document: root.ownerDocument, locale, label, value, fallback, resetLabel: words.automatic, onChange: update,
+    });
   }
+
+  const iconField = (...args) => iconPicker(...args).element;
 
   function entityPicker(getItems, setItems, editable) {
     const items = getItems();
@@ -411,7 +435,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
       [item.entity, item.name && item.name !== item.entity ? item.name + ' · ' + item.entity : item.entity]);
     const shown = items.length ? list(items, displayName, words.scope, key, editable ? index => {
       editedEntity = entityId(items[index]);
-      render('entity-edit-' + index);
+      render('entity-details');
     } : null, (from, to) => setItems(move(getItems(), from, to), key + '-' + (to < from ? 'up' : 'down') + '-' + to),
     index => {
       if (editedEntity === entityId(items[index])) editedEntity = undefined;
@@ -419,7 +443,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
     }) : node('p', { textContent: words.noDevices });
     const add = choices.length ? addPicker(words.entity, choices, words.addEntity, value => {
       if (editable) editedEntity = value;
-      setItems([...getItems(), editable ? { entity: value } : value], editable ? 'entity-edit-' + items.length : words.addEntity);
+      setItems([...getItems(), editable ? { entity: value } : value], editable ? 'entity-details' : words.addEntity);
     }) : node('p', { textContent: words.noChoices });
     return node('div', { className: 'toolbar-editor-stack' }, [shown, add]);
   }
@@ -453,13 +477,13 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
         ...(toolbar[entryIndex].sections[sectionIndex].entities[index]?.confirmation === false && { confirmation: undefined }) }),
     }, true));
     const fields = [
-      node('h4', { textContent: words.editDevice }),
+      editHeading(words.editDevice, 'entity', 'h4'),
       field(words.deviceRole, role),
       textField(words.deviceLabel, record.name, value => {
         save({ name: value || undefined });
         renameItem('entity', index, value || available.get(entity)?.name || entity);
       }, { placeholder: available.get(entity)?.name || entity }).field,
-      iconField(record.icon, value => save({ icon: value || undefined })),
+      iconField(record.icon, value => save({ icon: value }), { fallback: available.get(entity)?.icon }),
     ];
     const kind = toolbar[entryIndex].kind;
     if (supportsHourlyWeatherForecast(kind, section, record)) {
@@ -660,7 +684,10 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
         message.field.hidden = confirmation.value !== 'custom';
         if (confirmation.value === 'custom') {
           saveConfirmation(message.input.value.trim() || true);
-          message.input.focus();
+          const caption = message.field.firstElementChild;
+          caption.tabIndex = -1;
+          caption.focus({ preventScroll: true });
+          caption.scrollIntoView({ block: 'nearest', inline: 'nearest' });
         } else if (allowProgram && confirmation.value !== 'ask') {
           save({ command: confirmation.value === 'skip' ? 'vacuum_program' : undefined, confirmation: undefined });
         } else saveConfirmation(({ ask: true, skip: false })[confirmation.value]);
@@ -737,7 +764,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
     const listView = list(sections, sectionName, words.sectionList, 'section', index => {
       sectionIndex = index;
       editedEntity = undefined;
-      render('section-edit-' + index);
+      render('section-details');
     }, (from, to) => {
       const currentSections = getSections();
       const current = currentSections[sectionIndex];
@@ -757,7 +784,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
       sectionIndex = currentSections.length;
       editedEntity = undefined;
       changeEntry({ sections: [...currentSections, { id: nextId('section-', currentSections), kind, entities: [] }] },
-        true, 'section-edit-' + sectionIndex);
+        true, 'section-details');
     });
     const output = [listView, add];
     const active = sections[sectionIndex];
@@ -773,7 +800,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
       renameItem('section', sectionIndex, value || words[active.kind]);
     }, { placeholder: words[active.kind] });
     title.field.hidden = !heading.checked;
-    const fields = [node('h3', { textContent: words.editSection }), field(words.sectionDisplay, display),
+    const fields = [editHeading(words.editSection, 'section'), field(words.sectionDisplay, display),
       node('label', { className: 'check' }, [heading, words.showHeading]), title.field];
     const kind = toolbar[entryIndex].kind;
     if (supportsCompactAutomationActions(kind, active)) {
@@ -997,7 +1024,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
     source.addEventListener('change', () => save({ source_entity: source.value }, true));
     const fields = [node('legend', { textContent: words.mediaStage }), field(words.mediaStageSource, source)];
     if (current) fields.push(iconField(settings.fallback_icon, value => save({ fallback_icon: value }),
-      { label: words.mediaStageIcon, placeholder: 'mdi:music-note' }));
+      { label: words.mediaStageIcon, fallback: 'mdi:music-note' }));
     return node('fieldset', { className: 'toolbar-editor-detail' }, fields);
   }
 
@@ -1058,7 +1085,8 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
   }
 
   function entryDetails(entry) {
-    const fields = [node('h3', { textContent: words.editButton }),
+    const fields = [
+      ...(target ? [] : [editHeading(words.editButton, 'button')]),
       textField(words.label, entry.label, value => {
         changeEntry({ label: value || undefined });
         renameItem('button', entryIndex, value || words[entry.kind]);
@@ -1071,8 +1099,17 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
       toggle.addEventListener('change', () => changeEntry({ presence_dynamic_icon: toggle.checked }, true, 'presence-icon'));
       fields.push(field(words.dynamicPresenceIcon, toggle));
     }
-    if (!dynamic) fields.push(iconField(entry.icon, value => changeEntry({ icon: value || undefined })));
-    if (entry.kind !== 'settings') {
+    const defaultPanelIcon = supportsToolbarPanelIcon(entry.kind)
+      ? entry.kind === 'energy' ? 'mdi:meter-electric-outline' : 'mdi:view-dashboard-outline'
+      : undefined;
+    const panelIcon = defaultPanelIcon && iconPicker(entry.panel_icon, value => changeEntry({ panel_icon: value }), {
+      label: words.panelIcon, fallback: normalizeRoomIcon(entry.icon) ?? defaultPanelIcon,
+    });
+    if (!dynamic) fields.push(iconField(entry.icon, value => {
+      changeEntry({ icon: value });
+      panelIcon?.setFallback(value ?? defaultPanelIcon);
+    }, { fallback: defaultPanelIcon }));
+    if (!automatic && entry.kind !== 'settings') {
       const places = [['toolbar', words.toolbarPlace], ['settings', words.settingsPlace]];
       if (toolbarPlacement(entry.kind, 'linked')) places.push(['linked', words.linkedPlace]);
       const placement = select(places, toolbarPlacement(entry.kind, entry.placement) ?? 'toolbar');
@@ -1086,12 +1123,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
       roomPosition.addEventListener('change', () => changeEntry({ popup_position: roomPosition.checked ? 'room' : undefined }));
       fields.push(node('label', { className: 'check' }, [roomPosition, words.roomPopupPosition]));
     }
-    if (supportsToolbarPanelIcon(entry.kind)) {
-      const fallback = entry.kind === 'energy' ? 'mdi:meter-electric-outline' : 'mdi:view-dashboard-outline';
-      fields.push(iconField(entry.panel_icon, value => changeEntry({ panel_icon: value || undefined }), {
-        label: words.panelIcon, placeholder: entry.icon || fallback,
-      }));
-    }
+    if (panelIcon) fields.push(panelIcon.element);
     if (entry.kind === 'energy') {
       const shortcut = node('input', { type:'checkbox', checked:entry.energy_dashboard_link !== false });
       shortcut.addEventListener('change', () => changeEntry({ energy_dashboard_link: shortcut.checked ? undefined : false }));
@@ -1147,6 +1179,17 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
 
   function render(focusKey) {
     Object.assign(viewState, { entryIndex, sectionIndex, editedEntity });
+    if (target) {
+      const entry = toolbar?.[entryIndex];
+      if (entry) content.replaceChildren(entryDetails(entry));
+      else {
+        const unavailable = node('p', { textContent: words.panelUnavailable });
+        unavailable.setAttribute('role', 'status');
+        content.replaceChildren(unavailable);
+      }
+      restoreFocus(focusKey);
+      return;
+    }
     const mode = select([['automatic', words.automatic], ['custom', words.custom]],
       toolbar === undefined ? 'automatic' : 'custom');
     mode.dataset.toolbarFocus = 'toolbar-mode';
@@ -1166,7 +1209,7 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
         entryIndex = index;
         sectionIndex = 0;
         editedEntity = undefined;
-        render('button-edit-' + index);
+        render('button-details');
       }, (from, to) => {
         const current = toolbar[entryIndex];
         toolbar = move(toolbar, from, to);
@@ -1191,19 +1234,24 @@ export function buildToolbarEditor({ config, hass = {}, locale = 'en', onChange,
         editedEntity = undefined;
         const id = createPopupRouteId('toolbar-', new Set(toolbar.map(item => item.id)));
         toolbar.push({ id, kind, ...(route && kind === 'link' && { path: route }) });
-        commit(true, 'button-edit-' + entryIndex);
+        commit(true, 'button-details');
       }, { ...path, when: kind => kind === 'link', value: () => path.input.value.trim(),
         valid: () => LOCAL_ROUTE.test(path.input.value.trim()) }));
       if (toolbar[entryIndex]) fields.push(entryDetails(toolbar[entryIndex]));
     }
     content.replaceChildren(...fields);
-    if (focusKey) {
-      const controls = [...content.querySelectorAll('[data-toolbar-focus]')];
-      const focus = controls.find(control => control.dataset.toolbarFocus === focusKey && !control.disabled)
-        ?? controls.find(control => control.dataset.toolbarFocus === 'picker-' + focusKey)
-        ?? controls.find(control => control.dataset.toolbarFocus === focusKey.replace(/-(up|down)-/, '-edit-'));
-      focus?.focus({ preventScroll: true });
-    }
+    restoreFocus(focusKey);
+  }
+
+  function restoreFocus(focusKey) {
+    if (!focusKey) return;
+    const controls = [...content.querySelectorAll('[data-toolbar-focus]')];
+    const focus = controls.find(control => control.dataset.toolbarFocus === focusKey && !control.disabled)
+      ?? controls.find(control => control.dataset.toolbarFocus === 'picker-' + focusKey)
+      ?? controls.find(control => control.dataset.toolbarFocus === focusKey.replace(/-(up|down)-/, '-edit-'));
+    if (!focus) return;
+    focus.focus({ preventScroll: true });
+    focus.scrollIntoView({ block: focusKey.endsWith('-details') ? 'start' : 'nearest', inline: 'nearest' });
   }
 
   render();
@@ -1228,18 +1276,36 @@ const styles = `
   .toolbar-editor-move { display: flex; gap: 3px; }
   .toolbar-editor-move > button { inline-size: 44px; min-block-size: 44px; padding: 0; }
   .toolbar-editor button:disabled { opacity: .48; cursor: default; }
-  .toolbar-editor-add, .toolbar-editor-icon-row {
+  .toolbar-editor-add {
     display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 7px;
   }
-  .toolbar-editor-add > div { grid-column: 1 / -1; }
-  .toolbar-editor-icon {
-    display: grid; place-items: center; inline-size: 44px; block-size: 44px; box-sizing: border-box;
-    border: 1px solid var(--divider-color,#999); border-radius: 8px;
-  }
+  .toolbar-editor-add:has(> div:not([hidden])) { grid-template-columns: minmax(0,1fr); }
+  .toolbar-editor-add:has(> div:not([hidden])) > button { justify-self: start; }
+  .toolbar-editor-detail :is(h3,h4)[data-toolbar-focus] { scroll-margin-block-start: 6px; }
   .toolbar-editor-error { color: var(--error-color,#ac0028); font-size: .85em; }
   .toolbar-editor [hidden] { display: none !important; }
+  @media (max-width: 430px) {
+    .toolbar-editor { min-inline-size: 0; }
+    .toolbar-editor-stack, .toolbar-editor-detail { gap: 6px; }
+    .toolbar-editor-detail { padding: 6px; border-color: var(--setup-divider,var(--divider-color,#999)); }
+    .toolbar-editor-detail .toolbar-editor-detail {
+      padding-inline: 0;
+      border-inline: 0;
+      border-block-end: 0;
+      border-radius: 0;
+    }
+    .toolbar-ordered > li { gap: 4px; padding-block: 3px; }
+    button.toolbar-editor-item-name { padding-inline: 6px; line-height: 1.25; }
+    button.toolbar-editor-item-name[aria-pressed=true] {
+      box-shadow: none;
+      border-color: var(--setup-control-line,currentColor);
+      background-color: color-mix(in srgb, currentColor 9%, transparent);
+    }
+    .toolbar-editor-move { gap: 2px; }
+    .toolbar-editor-add { gap: 5px; grid-template-columns: minmax(0,1fr) fit-content(42%); }
+  }
   @media (max-width: 340px) {
     .toolbar-editor-add { grid-template-columns: minmax(0,1fr); }
     .toolbar-editor-add > button { justify-self: start; }
   }
-`;
+` + iconKeyboardStyles;

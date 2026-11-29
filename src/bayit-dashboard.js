@@ -1,22 +1,38 @@
 import { styles } from './bayit-dashboard-style.js';
+import { createShortcutGuide, shortcutGuideStyles } from './shortcut-guide.js';
 import { languages } from './bayit-dashboard-i18n.js';
-import { automaticToolbarKinds, classicRoomTitle, DEVICE_ICONS, hasDynamicPresenceIcon, isAutomationScriptToggle, isCompactToolbarStatus, isToolbarReadouts, isVacuumProgramAction,
+import { commandNotice, noticeText } from './command-notices.js';
+import { automaticToolbarKinds, classicRoomTitle, dashboardRoomMemberships, dashboardRoomOptions, DEVICE_ICONS, entityPresentationIcon, generateDashboard, hasDynamicPresenceIcon, isAutomationScriptToggle, isCompactToolbarStatus, isToolbarReadouts, isVacuumProgramAction,
   isCompactAutomationActions, isEnergyReadingCards, isReadingCards, isSecurityDangerAction, isWeatherReadingsList,
   isVisibleEntity, MAX_ROOM_SHORTCUTS, normalizeClimatePresetShortcut, normalizeRoomControlName, normalizeRoomIcon, normalizeShortcutDetailEntities,
   normalizeRoomVacuumSummary, normalizeToolbarReadout, normalizeRoomTemperatureGraphColor, normalizeShortcutDetailRoutes, normalizeUnreportedSwingMode, normalizeWeatherStatus, overviewSectionOptions,
-  supportsRoomSectionColumns,
+  roomShortcutSettings, selectableRoomEntities, supportsRoomSectionColumns,
   ROOM_PANEL_KINDS, normalizeShortcutPowerEntities, roomShortcutDevices, roomTemperatureUnit, roomVacuumPresentation, roomVacuumSummary, supportsRoomTemperatureSource, supportsRoomApplianceTile, supportsRoomBoilerQuickPower, supportsRoomBoilerScheduleEntry, supportsRoomCompactDevice, shortcutDetailPanels, STRATEGY_NAME, supportsNativeShortcutDetails,
   sensorComparisonOptions, sensorSeriesColor, settingsScreenEntries, stackedToolbarLockOptions, supportsHorizonCard, supportsHourlyWeatherForecast, supportsShortcutWithoutDetails,
-  supportsToolbarCompactHistory, supportsToolbarPanelIcon, supportsToolbarVacuumSummary, toolbarPlacement, toolbarPopupPosition, usesRoomPopupPosition } from './strategy-model.js';
-import { loadConfiguration, rebaseConfigurationDraft, saveConfiguration } from './dashboard-configuration.js';
+  supportsToolbarCompactHistory, supportsToolbarPanelIcon, supportsToolbarVacuumSummary, TOOLBAR_OVERRIDE_KINDS, toolbarOverrideEntry, toolbarPanelHasContents,
+  toolbarPlacement, toolbarPopupPosition, usesRoomPopupPosition } from './strategy-model.js';
+import { configurationDraftConflicts, isConfigurationOffline, loadConfiguration, recoverConfigurationDraft, saveConfiguration } from './dashboard-configuration.js';
+import { setupDraftStore } from './setup-draft-storage.js';
+import { renderSetupConflicts } from './setup-conflicts.js';
 import { createEntityRegistryLookup, createScriptRegistry } from './entity-registry-lookup.js';
-import { createDeviceFinder, finderTitle } from './device-finder.js';
+import { createDeviceFinder, finderTitle, getFinderFavorites, isFinderFavorite, toggleFinderFavorite,
+  watchFinderFavorites } from './device-finder.js';
+import { createFavoriteButton, createHomeNavigation, createRoomFavorites, homeNavigationTitle, navigationStyles } from './home-navigation.js';
+import { createHomeDiscoveryReview, hasReviewedHomeDiscovery, homeDiscoveryEntryLabel, homeDiscoverySummary,
+  homeDiscoveryTitle, markHomeDiscoveryReviewed } from './home-discovery.js';
+import { addRoomDevice, addRoomDevices, bindHomeReorder, currentRoomShortcuts, editRoomAppearance, editRoomDeviceAppearance, editRoomDisplay,
+  editRoomDeviceVisibility, moveHomeItem, reorderHomeRooms, reorderRoomDevices, roomEditOverride, setRoomShortcuts,
+  ROOM_ICONS, summarizeHomeChanges } from './home-edit.js';
+import { createRoomDevicePicker, createRoomInspector, homeEditControlsStyles } from './home-edit-controls.js';
+import { createIconKeyboard } from './icon-keyboard.js';
+import { createRoomVisibilityEditor, roomVisibilityEditorStyles } from './room-visibility-editor.js';
 import { roomGroupActions, roomGroupMembers } from './room-group-actions.mjs';
 import { bundledHomeIcon } from './home-icon-paths.js';
 import { allowsCoverRailAction, availableLightFixedColorScript, canSendDeviceCommands, climatePowerServiceRegistered, compactRoomLockCommand, createDeviceController, fixedLightColorScriptActive, getDeviceModel, homeHeaterPowerAction, isPairedLightCompanion, isPairedLightStatusRefresh, isReadOnlyRole, pairedLightEffectOptions, roomBoilerQuickPowerAction, roomClimatePowerAction, roomClimatePowerState, roomShutdownTargets, routesFixedLightColor,
   simpleTimerStatusEntity, simpleTimerUsageResetAvailable, supportsHomeHeaterPower, supportsRoomShutdown } from './device-control.mjs';
 import { bindDeviceDetails, createPopupMotion } from './popup-motion.js';
 import { createPopupScrollMemory } from './popup-scroll.js';
+import { createPopupSwipe } from './popup-swipe.js';
 import { createPopupHistory, normalizePopupAliasCloseRoutes, normalizePopupAliases, popupRouteFragment, resolvePopupRoute } from './popup-routes.js';
 import { preserveToolbarPopupPress } from './popup-toolbar-press.js';
 import { preserveMoreInfoReturn } from './native-more-info.js';
@@ -42,7 +58,6 @@ import { canCreateBoilerSchedule, canEditBoilerSchedule, canOpenBoilerSchedule, 
 
 export const backgrounds = Object.freeze(Object.keys(wallpaperChoices));
 const options = { background: backgrounds, shape: appearanceHelperChoices('shape'), layout: appearanceHelperChoices('layout') };
-const setupDrafts = new Map();
 const appearanceReturns = new WeakMap();
 const finderHandoffs = new WeakMap();
 const appearanceReturnMs = 12000;
@@ -110,6 +125,8 @@ const deviceGroups = {
   sensor: 'room_sensors', binary_sensor: 'room_sensors', weather: 'room_sensors',
 };
 const domainFor = config => config.entity.split('.')[0];
+const defaultRoomSection = config => ['heater', 'boiler'].includes(config.kind) ? 'room_heating'
+  : config.room_device_compact ? 'room_devices' : deviceGroups[domainFor(config)] ?? 'room_devices';
 const isTemperatureSensor = (domain, attributes) => domain === 'sensor' &&
   (attributes?.device_class === 'temperature' || /^(?:°C|°F)$/i.test(attributes?.unit_of_measurement ?? ''));
 const movement = new Set(['open','close','set_position']);
@@ -237,6 +254,18 @@ function homeButton(className, text, glyph) {
   const el = button(className, text, undefined, true);
   el.append(icon(glyph, true));
   return el;
+}
+
+const textInput = /^(text|search|email|url|tel|number|password)$/;
+
+function revealWithinScroll(container, target, inset = 6) {
+  const region = container.getBoundingClientRect();
+  const item = target.getBoundingClientRect();
+  const above = item.top < region.top + inset;
+  const below = item.bottom > region.bottom - inset;
+  if (above || below) {
+    container.scrollTop += above ? item.top - region.top - inset : item.bottom - region.bottom + inset;
+  }
 }
 
 function text(value) { return typeof value === 'string' ? value.trim() : ''; }
@@ -470,7 +499,7 @@ export function normalizeDashboardConfig(config = {}) {
     const unique = new Map(configs.map(entry => [entry.entity, entities.get(entry.entity) ?? entry]));
     return [key, [...unique.values()]];
   }));
-  const toolbar = Array.isArray(config.toolbar) ? config.toolbar.flatMap(item => {
+  const normalizeToolbar = items => items.flatMap(item => {
     if (!Object.hasOwn(toolbarIcons, item?.kind) || (item.kind === 'link' && !localPath.test(item.path))) return [];
     const orefMap = item.kind === 'security' ? normalizeOrefMap(item.oref_map) : undefined;
     const vacuumMap = item.kind === 'vacuum' ? normalizeVacuumMap(item.vacuum_map) : undefined;
@@ -535,7 +564,10 @@ export function normalizeDashboardConfig(config = {}) {
           ...(comparison && { comparison }),
           ...(section.filter === 'active' && {filter:'active'}), ...overview, entities: members }];
       }) }) }];
-  }) : null;
+  });
+  const toolbar = Array.isArray(config.toolbar) ? normalizeToolbar(config.toolbar) : null;
+  const toolbar_overrides = Object.fromEntries(normalizeToolbar([...TOOLBAR_OVERRIDE_KINDS]
+    .flatMap(kind => toolbarOverrideEntry(config, kind) ?? [])).map(item => [item.kind, item]));
   const detailPanels = shortcutDetailPanels(toolbar);
   for (const [index, room] of rooms.entries()) {
     const routes = normalizeShortcutDetailRoutes(room, rawRooms[index].shortcut_detail_routes, detailPanels, room.shortcutNoDetails);
@@ -549,8 +581,10 @@ export function normalizeDashboardConfig(config = {}) {
   const background = backgrounds.includes(config.background) || sharedWallpapers.some(item => item.id === config.background)
     ? config.background : 'aurora';
   return {
-    locale, rooms, overview, context, toolbar, page: config.page === true, fullscreen: config.fullscreen === true,
+    locale, rooms, overview, context, toolbar, toolbar_overrides, page: config.page === true, fullscreen: config.fullscreen === true,
     setupRoomsOnEmpty: config.page === true && config.setup_rooms_on_empty === true,
+    homeDiscovery: config.page === true && config.home_discovery ? { fresh: config.home_discovery.fresh === true,
+      unassignedRoom: text(config.home_discovery.unassigned_room) } : undefined,
     hiddenEntities: new Set(Array.isArray(config.hidden_entities)
       ? config.hidden_entities.filter(id => typeof id === 'string' && entityPattern.test(id)) : []),
     popupAliases: new Map(Object.entries(popupAliases)),
@@ -574,6 +608,7 @@ const layout = `
         <p class="home-edit-caption"></p>
         <div class="home-edit-actions"></div>
       </div>
+      <div class="connection-status" data-role="home-connection" role="status" aria-atomic="true" hidden></div>
     </header>
     <div class="room-scroll"><div class="rooms" role="region"></div></div>
     <div class="home-empty" hidden>
@@ -590,13 +625,14 @@ const layout = `
         <div class="modal-heading-actions" hidden></div>
         <button type="button" class="round-action" data-role="close" autofocus></button>
       </header>
-      <div class="modal-body"><div data-role="content"></div>
-        <div class="notice" data-role="modal-notice" role="status" aria-atomic="true"></div>
-      </div>
+      <div class="connection-status" data-role="panel-connection" role="status" aria-atomic="true" hidden></div>
+      <div class="modal-body"><div data-role="content"></div></div>
+      <div class="notice" data-role="modal-notice" role="status" aria-atomic="true"></div>
       <div class="setup-footer" data-role="setup-footer" hidden></div>
     </dialog>
     <dialog class="modal confirm">
       <header class="modal-header"><h2></h2></header>
+      <div class="connection-status" data-role="confirm-connection" role="status" aria-atomic="true" hidden></div>
       <div class="modal-body"><p class="confirmation-text"></p>
         <div class="confirmation-actions">
           <button type="button" class="control-button" data-role="abort" autofocus></button>
@@ -611,7 +647,7 @@ export class BayitDashboard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: 'open' }).innerHTML = '<style>' + styles + panelControlStyles + toolbarPanelStyles +
-      wallpaperStyles + boilerHistoryStyles + lightEffectStyles + lightColorPaletteStyles + roomTemperatureChartStyles + '</style>' + layout;
+      wallpaperStyles + boilerHistoryStyles + lightEffectStyles + lightColorPaletteStyles + roomTemperatureChartStyles + homeEditControlsStyles + roomVisibilityEditorStyles + navigationStyles + shortcutGuideStyles + '</style>' + layout;
     const get = selector => this.shadowRoot.querySelector(selector);
     const role = name => get('[data-role="' + name + '"]');
     this.nodes = {
@@ -625,8 +661,18 @@ export class BayitDashboard extends HTMLElement {
       modalBody: get('dialog:not(.confirm) .modal-body'), content: role('content'), setupFooter: role('setup-footer'),
       confirm: get('.confirm'), confirmTitle: get('.confirm h2'), confirmText: get('.confirmation-text'),
       accept: role('accept'), abort: role('abort'), pageNotice: role('page-notice'), modalNotice: role('modal-notice'),
+      homeConnection: role('home-connection'), panelConnection: role('panel-connection'), confirmConnection: role('confirm-connection'),
     };
     const n = this.nodes;
+    n.discoveryEntry = homeButton('control-button home-discovery-entry', '', 'mdi:home-search-outline');
+    n.discoveryEntry.hidden = true;
+    n.discoveryEntry.onclick = activation => this.openHomeDiscovery(n.discoveryEntry, activation);
+    n.resumeDraft = homeButton('control-button home-edit-resume', '', 'mdi:pencil-outline');
+    n.resumeDraft.dataset.role = 'home-edit-resume';
+    n.resumeDraft.hidden = true;
+    n.resumeDraft.append(make('span'));
+    n.resumeDraft.onclick = activation => this.beginHomeEditing(n.resumeDraft, { activation });
+    n.toolbar.insertBefore(n.resumeDraft, n.homeConnection);
     n.title.before(icon('mdi:home-variant-outline', true));
     n.emptySetup.prepend(icon('mdi:tune-variant', true));
     n.back.append(icon('mdi:chevron-left', true));
@@ -638,9 +684,22 @@ export class BayitDashboard extends HTMLElement {
     n.confirm.setAttribute('aria-describedby', n.confirmText.id);
     this.popupMotion = createPopupMotion({ dialog: n.modal, clip: n.roomScroll, toolbar: n.toolbar });
     this.popupScroll = createPopupScrollMemory(n.modalBody, n.content);
+    this.popupSwipe = createPopupSwipe({
+      dialog: n.modal, body: n.modalBody, header: get('.modal-header'),
+      enabled: () => n.modal.open && !n.modal.hasAttribute('data-closing') && !n.confirm.open && !this.nativeMoreInfoReturn,
+      onDismiss: swipeOffset => this.dismissPanel({ swipeOffset }),
+    });
     this.pageChrome = createPageChrome(this, { onChange: () => this.fitPage() });
     n.emptySetup.onclick = () => {
       if (!n.emptySetup.hidden) this.openSetup(n.emptySetup, { setupRooms: true });
+    };
+    // WebKit can carry the modal's focus-visible state back to a launcher after a tap.
+    // Keep the focus itself so keyboard navigation can resume from that control.
+    n.shell.addEventListener('pointerdown', event => {
+      if (event.isTrusted) n.shell.setAttribute('data-pointer-input', '');
+    }, { capture: true, passive: true });
+    this.resetPointerFocus = event => {
+      if (event.isTrusted) n.shell.removeAttribute('data-pointer-input');
     };
     n.shell.addEventListener('keydown', event => {
       const editing = event.target.closest?.('input, select, textarea, [contenteditable=true]');
@@ -654,7 +713,7 @@ export class BayitDashboard extends HTMLElement {
       event.preventDefault();
       this.setHomeEditing(false);
     });
-    n.back.onclick = () => this.backToRoom();
+    n.back.onclick = activation => this.backFromPanel(activation);
     n.close.onclick = () => this.dismissPanel();
     n.abort.onclick = () => n.confirm.close();
     n.accept.onclick = () => this.acceptAction();
@@ -662,11 +721,14 @@ export class BayitDashboard extends HTMLElement {
       event.preventDefault();
       this.dismissPanel();
     });
+    n.modal.addEventListener('focusin', () => this.fitPopupViewport());
+    n.modal.addEventListener('focusout', () => queueMicrotask(() => this.fitPopupViewport()));
     n.modal.addEventListener('close', () => this.closePanel());
     n.confirm.addEventListener('close', () => {
       if (n.confirm.open) return;
       const source = this.confirming?.source;
       this.confirming = null;
+      this.updateConnectionStatus();
       if (source?.isConnected && !source.disabled) source.focus({ preventScroll: true });
     });
     for (const dialog of [n.modal, n.confirm]) dialog.addEventListener('click', event => {
@@ -680,6 +742,7 @@ export class BayitDashboard extends HTMLElement {
     this.roomViews = new Map();
     this.applianceRoomsInView = new Set();
     this.applianceVisibility = () => this.update();
+    this.connectionChanged = () => this.update();
     if (typeof IntersectionObserver === 'function') this.applianceObserver = new IntersectionObserver(entries => {
       for (const { target, isIntersecting } of entries) {
         if (!target.isConnected) continue;
@@ -697,6 +760,7 @@ export class BayitDashboard extends HTMLElement {
     });
     this.controller = createDeviceController({ getHass: () => this._hass, getScriptRegistryEntry: this.scriptRegistry.get });
     this.resize = () => this.fitPage();
+    this.viewportScroll = () => this.fitPopupViewport();
     this.storageChange = event => {
       if (!this.config || (event.key !== this.config.storageKey &&
           !this.config.fallbackStorageKeys.includes(event.key))) return;
@@ -711,6 +775,7 @@ export class BayitDashboard extends HTMLElement {
 
   setConfig(raw) {
     const next = normalizeDashboardConfig(raw);
+    this.clearCommandNotice();
     if (next.page && next.storageKey === this.config?.storageKey) this.keepFinderHandoff();
     this.dropQueuedScriptStops();
     this.retireChangedHeaterFeedback(next);
@@ -720,18 +785,23 @@ export class BayitDashboard extends HTMLElement {
     if (this.config?.storageKey !== next.storageKey) {
       this.preferences = {};
       this.homeEditing = false;
+      this.homeSession = undefined;
     }
     this.popupHistory?.stop({ handoff: this.config?.storageKey === next.storageKey && next.page });
     this.popupHistory = undefined;
+    this.releaseFavoriteWatch?.();
     this.disposeFinder();
     if (this.nodes.confirm.open) this.nodes.confirm.close();
+    this.popupSwipe.reset();
     this.popupMotion.reset();
     this.toolbarPanel?.dispose();
     this.wallpaperGallery?.dispose();
     this.roomGraphs?.dispose();
     this.boilerView?.dispose();
     this.config = next;
+    this.savedHomeRooms = next.rooms;
     if (!next.page) this.homeEditing = false;
+    if (!this.homeEditing) this.homeSession = undefined;
     const devices = [
       ...next.rooms.flatMap(room => room.entities),
       ...Object.values(next.context).flat(),
@@ -765,8 +835,10 @@ export class BayitDashboard extends HTMLElement {
     this.buildToolbar();
     this.buildRooms();
     n.homeEditActions.replaceChildren();
-    n.homeEditAdd = undefined;
-    this.syncHomeEditing();
+    n.homeEditGuide?.remove();
+    n.homeEditAdd = n.homeEditDone = n.homeEditGuide = undefined;
+    if (this.homeEditing && this.homeSession) this.refreshHomeDraft({ roomPopup: false });
+    else this.syncHomeEditing();
     this.applyPreferences();
     this.pageChrome.update({ enabled: next.page && next.fullscreen });
     this.update();
@@ -777,12 +849,27 @@ export class BayitDashboard extends HTMLElement {
   set hass(hass) {
     const previousUser = this._hass?.user;
     this._hass = hass;
+    this.watchConnection();
     const handoff = previousUser?.id !== hass?.user?.id;
-    if (handoff || previousUser?.is_admin !== hass?.user?.is_admin) this.setupAuthorityEpoch = (this.setupAuthorityEpoch ?? 0) + 1;
+    if (handoff) this.clearCommandNotice();
+    const authorityChanged = handoff || previousUser?.is_admin !== hass?.user?.is_admin;
+    if (authorityChanged) this.setupAuthorityEpoch = (this.setupAuthorityEpoch ?? 0) + 1;
+    if (handoff && this.panel?.finderReturn) {
+      this.panel.finderReturn = undefined;
+      this.updatePanelBack();
+    }
     if (handoff && this.nodes.confirm.open) this.nodes.confirm.close();
-    if (this.panel?.type === 'setup' && (handoff || !hass?.user?.is_admin)) {
+    if (this.nodes.modal.open && ((handoff && this.panel?.type === 'screens') ||
+        (authorityChanged && this.panel?.type === 'settings'))) {
+      this.dismissPanel({ immediate: true, restoreFocus: false });
+    } else if (handoff && this.nodes.modal.open && this.panel && !this.panel.editRoom) {
+      this.refreshFavoriteAccount();
+    }
+    if ((this.panel?.type === 'setup' || this.panel?.editRoom || this.panel?.type === 'discovery') &&
+        (handoff || !hass?.user?.is_admin)) {
       this.dismissPanel({ immediate: true, restoreFocus: false });
     }
+    if (authorityChanged && this.nodes.modal.open) this.syncToolbarEditLauncher();
     if (this.homeEditing && (handoff || !this.canEditHome())) this.setHomeEditing(false, { focus: false });
     this.dropInvalidScriptStops();
     if (this.setup?.editor) this.setup.editor.hass = hass;
@@ -796,15 +883,29 @@ export class BayitDashboard extends HTMLElement {
       this.popupHistory?.refresh();
       this.restoreFinderHandoff();
       this.restoreAppearanceReturn();
+      this.refreshFavoriteAvailability();
     });
   }
 
   connectedCallback() {
+    this.watchConnection();
+    const view = this.ownerDocument.defaultView;
+    if (typeof view.ResizeObserver === 'function') {
+      this.noticeResize ??= new view.ResizeObserver(([record]) => {
+        const height = record.borderBoxSize?.[0]?.blockSize ?? record.target.offsetHeight;
+        const pixels = height + 'px';
+        const style = this.nodes.shell.style;
+        if (style.getPropertyValue('--page-notice-height') !== pixels) style.setProperty('--page-notice-height', pixels);
+      });
+      this.noticeResize.observe(this.nodes.pageNotice);
+    }
     if (this.fixedColorScripts) this.scriptRegistry.update(this._hass, this.fixedColorScripts);
     window.addEventListener('storage', this.storageChange);
     window.addEventListener('resize', this.resize);
     window.visualViewport?.addEventListener('resize', this.resize);
+    window.visualViewport?.addEventListener('scroll', this.viewportScroll);
     this.ownerDocument.addEventListener('visibilitychange', this.applianceVisibility);
+    this.ownerDocument.addEventListener('keydown', this.resetPointerFocus, true);
     for (const view of this.roomViews.values()) {
       if (view.appliances.length || view.boilerActivity) this.applianceObserver?.observe(view.article);
     }
@@ -816,6 +917,7 @@ export class BayitDashboard extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.watchConnection();
     this.keepFinderHandoff();
     this.dropQueuedScriptStops();
     this.scriptRegistry.dispose();
@@ -831,17 +933,24 @@ export class BayitDashboard extends HTMLElement {
     window.removeEventListener('storage', this.storageChange);
     window.removeEventListener('resize', this.resize);
     window.visualViewport?.removeEventListener('resize', this.resize);
+    window.visualViewport?.removeEventListener('scroll', this.viewportScroll);
     cancelAnimationFrame(this.frame);
     clearInterval(this.ticker);
     this.heaterLevelFeedback.clear();
     this.scheduleApplianceUpdate(0);
     this.applianceObserver?.disconnect();
+    this.noticeResize?.disconnect();
     this.applianceRoomsInView.clear();
     this.ownerDocument.removeEventListener('visibilitychange', this.applianceVisibility);
+    this.ownerDocument.removeEventListener('keydown', this.resetPointerFocus, true);
+    this.nodes.shell.removeAttribute('data-pointer-input');
+    this.clearCommandNotice();
     clearTimeout(this.noticeTimer);
     this.frame = this.ticker = 0;
+    this.releaseFavoriteWatch?.();
     this.disposeFinder();
     if (this.nodes.confirm.open) this.nodes.confirm.close();
+    this.popupSwipe.reset();
     this.popupMotion.reset();
     this.toolbarPanel?.dispose();
     this.wallpaperGallery?.dispose();
@@ -852,15 +961,75 @@ export class BayitDashboard extends HTMLElement {
     this.wallpaper = this.wallpaperKey = this.activeWallpaper = this.pendingWallpaper = undefined;
   }
 
+  focusedEditorText() {
+    const { modal } = this.nodes;
+    if (!modal.open || !(this.panel?.editRoom || this.panel?.type === 'setup')) return;
+    let field = this.shadowRoot.activeElement;
+    if (!field || !modal.contains(field)) return;
+    while (field.shadowRoot?.activeElement) field = field.shadowRoot.activeElement;
+    if (field.matches('textarea, [contenteditable=true]') ||
+        field.localName === 'input' && textInput.test(field.type)) return field;
+  }
+
+  fitPopupViewport() {
+    if (!this.config || !this.isConnected) return;
+    const view = this.ownerDocument.defaultView;
+    const viewport = view.visualViewport;
+    // A keyboard can pan the visible area independently of the layout viewport.
+    // Keep the layout fixed when the viewport is instead being pinch-zoomed.
+    const unzoomed = viewport && Math.abs(viewport.scale - 1) < .01;
+    const top = unzoomed ? Math.max(0, viewport.offsetTop) : 0;
+    const bottom = unzoomed ? Math.min(view.innerHeight, top + viewport.height) : view.innerHeight;
+    const { modal, confirm, modalBody } = this.nodes;
+    const narrowOrTouch = view.innerWidth <= 600 || view.navigator.maxTouchPoints > 0;
+    const field = unzoomed && narrowOrTouch ? this.focusedEditorText() : undefined;
+    let editor = this.editorViewport;
+    if (!unzoomed || editor?.width !== view.innerWidth) editor = undefined;
+    if (field && !editor) {
+      editor = { width: view.innerWidth, layoutHeight: view.innerHeight, visualHeight: viewport.height };
+    }
+    const keyboard = Boolean(editor && (editor.visualHeight - viewport.height >= 72 ||
+      editor.layoutHeight - view.innerHeight >= 72));
+    const reveal = field && keyboard && (editor.field !== field || editor.lastHeight !== viewport.height);
+    if (editor) {
+      editor.field = field;
+      editor.lastHeight = viewport.height;
+    }
+    this.editorViewport = field || keyboard ? editor : undefined;
+    for (const dialog of [modal, confirm]) {
+      for (const [property, value] of [['--bayit-popup-view-top', top], ['--bayit-popup-view-bottom', bottom]]) {
+        const pixels = value + 'px';
+        if (dialog.style.getPropertyValue(property) !== pixels) dialog.style.setProperty(property, pixels);
+      }
+    }
+    modal.toggleAttribute('data-editor-typing', Boolean(this.editorViewport && modal.open));
+    modal.toggleAttribute('data-editor-keyboard', keyboard && modal.open);
+    if (keyboard && modal.open) {
+      const height = Math.ceil(modal.offsetHeight - modalBody.clientHeight + modalBody.scrollHeight);
+      const pixels = height + 'px';
+      if (modal.style.getPropertyValue('--bayit-popup-editor-height') !== pixels) {
+        modal.style.setProperty('--bayit-popup-editor-height', pixels);
+      }
+    } else if (modal.style.getPropertyValue('--bayit-popup-editor-height')) {
+      modal.style.removeProperty('--bayit-popup-editor-height');
+    }
+    if (reveal) view.requestAnimationFrame(() => {
+      if (this.editorViewport !== editor || field !== this.focusedEditorText() ||
+          !modal.style.getPropertyValue('--bayit-popup-editor-height')) return;
+      revealWithinScroll(field.closest('[data-room-visibility-panel]') ?? modalBody, field);
+    });
+    return this.editorViewport?.layoutHeight;
+  }
+
   fitPage() {
-    if (!this.config?.page || !this.isConnected) return;
+    const editLayoutHeight = this.fitPopupViewport();
+    if (!this.isConnected || !this.config?.page) return;
+    // Keep the room grid anchored through a keyboard transition while the popup uses the visible area.
+    const bottom = Math.max(editLayoutHeight ?? 0, this.ownerDocument.defaultView.innerHeight);
     const bounds = this.getBoundingClientRect();
-    const viewport = window.visualViewport;
-    const bottom = viewport ? viewport.offsetTop + viewport.height : window.innerHeight;
     if (bounds.top < 0) return;
     this.nodes.shell.style.setProperty('--bayit-view-height', Math.max(0, bottom - bounds.top) + 'px');
     this.nodes.shell.style.setProperty('--bayit-page-top', bounds.top + 'px');
-    this.nodes.modal.style.setProperty('--bayit-popup-view-bottom', bottom + 'px');
   }
 
   startPopupHistory() {
@@ -890,21 +1059,23 @@ export class BayitDashboard extends HTMLElement {
 
   popupToolbar(id) {
     const visible = this.toolbarViews.filter(view => !view.element.hidden).map(view => view.panel);
-    const extra = visible.some(panel => panel.kind === 'settings')
-      ? this.settingsScreens({ includeMirroredOverview: false }) : [];
+    const extra = this.config.page ? this.settingsScreens({ includeMirroredOverview: false }) : [];
+    const navigation = this.screensToolbar ? [this.screensToolbar] : [];
     const linked = this.config.toolbar?.filter(item => item.placement === 'linked') ?? [];
-    const matches = [...visible, ...extra, ...linked].filter(panel => panel.kind !== 'link' && (panel.id || panel.kind) === id);
-    // The automatic overview intentionally appears in both the bar and Settings.
+    const matches = [...visible, ...extra, ...linked, ...navigation].filter(panel => panel.kind !== 'link' && (panel.id || panel.kind) === id);
+    // The automatic overview can appear in both the bar and the screen switcher.
     return matches.length === 1 || !this.config.toolbar ? matches[0] : undefined;
   }
 
   showPopupRoute({ route, hash, reason, source, roomLink }) {
     if (reason === 'open' || reason === 'close') return;
-    this.setup?.editor.shadowRoot.activeElement?.blur();
+    this.setup?.editor?.shadowRoot.activeElement?.blur();
     if (this.nodes.confirm.open) {
       this.confirming = null;
       this.nodes.confirm.close();
     }
+    const finderReturn = this.panel?.finderReturn;
+    if (finderReturn?.href === this.ownerDocument.defaultView.location.href && this.returnToFinder({ locationChanged: true })) return;
     if (!route) {
       if (this.panel?.routeHash) this.popupMotion.dismiss({ immediate: true, restoreFocus: false });
       return;
@@ -947,7 +1118,8 @@ export class BayitDashboard extends HTMLElement {
     if (!isVisibleEntity(entity, states, entities, this.config.hiddenEntities)) return;
     const reported = reportedAppearanceHelper(binding, states[entity]);
     if (!reported) return;
-    return { ...reported, canWrite: typeof callWS === 'function' && Object.hasOwn(services?.input_select ?? {}, 'select_option'),
+    return { ...reported, canWrite: typeof callWS === 'function' && !isConfigurationOffline(this._hass) &&
+        Object.hasOwn(services?.input_select ?? {}, 'select_option'),
       busy: !this.canRequest(entity, 'select_option') };
   }
 
@@ -968,6 +1140,7 @@ export class BayitDashboard extends HTMLElement {
   applyPreferences(helpers = this.readAppearanceHelpers()) {
     this.appearanceHelperStates = helpers;
     this.appearanceHelperVersion = JSON.stringify(helpers);
+    this.appearanceOffline = isConfigurationOffline(this._hass);
     for (const key of ['layout','shape']) this.nodes.shell.dataset[key] = this.displayedAppearance(key);
     this.applySavedWallpaper();
     const header = this.nodes.shell.dataset.layout === 'header';
@@ -994,10 +1167,12 @@ export class BayitDashboard extends HTMLElement {
     }
     const appearance = this.appearanceActions;
     if (appearance?.panel === this.panel) {
+      setText(appearance.layoutValue, this.t(this.nodes.shell.dataset.layout));
+      setText(appearance.shapeValue, this.t(this.nodes.shell.dataset.shape));
       appearance.reset.hidden = !Object.keys(this.preferences).some(key =>
         this.displayedAppearance(key) !== this.householdAppearance(key));
       if (appearance.share) {
-        appearance.share.disabled = Boolean(this.appearanceSave);
+        appearance.share.disabled = Boolean(this.appearanceSave) || this.appearanceOffline;
         appearance.share.hidden = this.appearanceSave !== appearance && !Object.keys(this.appearanceChanges()).length;
       }
       appearance.element.hidden = appearance.reset.hidden && (!appearance.share || appearance.share.hidden) &&
@@ -1010,7 +1185,8 @@ export class BayitDashboard extends HTMLElement {
     const wallpaperKey = JSON.stringify([storageKey, sharedWallpapers.map(({ id, path }) => [id, path])]);
     if (this.wallpaperKey !== wallpaperKey) {
       this.wallpaper?.destroy();
-      this.wallpaper = createWallpaperController(this.nodes.shell, { storageKey, fallbackStorageKeys, sharedWallpapers });
+      this.wallpaper = createWallpaperController(this.nodes.shell, { storageKey, fallbackStorageKeys, sharedWallpapers,
+        onWallpaper: background => this.pageChrome.setWallpaper(background) });
       this.wallpaperKey = wallpaperKey;
       this.activeWallpaper = this.pendingWallpaper = undefined;
     }
@@ -1073,6 +1249,7 @@ export class BayitDashboard extends HTMLElement {
   canChooseAppearance(key, value) {
     const binding = this.config.appearanceHelpers[key];
     if (!this.sharesAppearance(key, value)) return true;
+    if (isConfigurationOffline(this._hass)) return false;
     if (!binding) return !this.appearanceSave;
     const state = this.appearanceHelperStates[key];
     return state?.canWrite === true && !state.busy && Object.hasOwn(state.options, value);
@@ -1080,6 +1257,7 @@ export class BayitDashboard extends HTMLElement {
 
   chooseAppearance(key, value) {
     if (this.sharesAppearance(key, value)) {
+      if (isConfigurationOffline(this._hass)) return { applied:false, feedback:this.t('connection_lost') };
       return this.config.appearanceHelpers[key]
         ? this.saveAppearanceHelper(key, value)
         : this.saveAppearance(this.appearanceActions, { [key]:value });
@@ -1158,7 +1336,7 @@ export class BayitDashboard extends HTMLElement {
   }
 
   configurationErrorText(error) {
-    return this.t(['setup_storage', 'setup_conflict'].includes(error.code) ? error.code : 'setup_error');
+    return this.t(['setup_storage', 'setup_conflict', 'setup_offline'].includes(error.code) ? error.code : 'setup_error');
   }
 
   captureAppearanceReturn(returning) {
@@ -1246,6 +1424,8 @@ export class BayitDashboard extends HTMLElement {
       return { applied, feedback };
     };
     if (!actions || this.appearanceSave) return { applied:false, feedback:'' };
+    if (!this._hass?.user?.is_admin) return result(false, this.t('setup_storage'));
+    if (isConfigurationOffline(this._hass)) return result(false, this.t('connection_lost'));
     const changes = direct ?? this.appearanceChanges();
     const config = this.config;
     const previousPreferences = { ...this.preferences };
@@ -1259,7 +1439,8 @@ export class BayitDashboard extends HTMLElement {
     const { modal } = this.nodes;
     const currentView = () => this.isConnected && this.config === config && this.panel === actions.panel &&
       modal.open && !modal.hasAttribute('data-closing') && href === location.href &&
-      (!direct || this.canSyncAppearance() && this._hass?.user?.id === userId);
+      this._hass?.user?.is_admin && this._hass.user.id === userId && !isConfigurationOffline(this._hass) &&
+      (!direct || this.canSyncAppearance());
     this.appearanceSave = actions;
     actions.status.textContent = throughGallery ? '' : this.t('setup_saving');
     this.applyPreferences();
@@ -1275,13 +1456,13 @@ export class BayitDashboard extends HTMLElement {
             .some(item => item.id === shared.id && item.path === shared.path)) {
         throw Object.assign(new Error('Household appearance changed'), { code:'setup_conflict' });
       }
-      const draftKey = JSON.stringify([userId, current.urlPath]);
-      if (direct && setupDrafts.has(draftKey)) return result(false, this.t('appearance_finish_draft'));
+      const drafts = setupDraftStore(this.ownerDocument.defaultView);
+      if (direct && drafts.restore(userId, current)) return result(false, this.t('appearance_finish_draft'));
       if (direct && shared && this.activeWallpaper !== shared.id) {
         try { prepared = await wallpaper?.prepareSharedPhoto(shared.id); } catch {}
         if (!prepared) return result(false, this.t('appearance_photo_unavailable'));
         if (!currentView()) return result(false);
-        if (setupDrafts.has(draftKey)) return result(false, this.t('appearance_finish_draft'));
+        if (drafts.get(userId, current.urlPath)) return result(false, this.t('appearance_finish_draft'));
       }
       if (entries.some(([key, value]) => current.strategy[key] !== value)) {
         const saved = await saveConfiguration(this._hass, current, { ...current.strategy, ...changes },
@@ -1337,6 +1518,7 @@ export class BayitDashboard extends HTMLElement {
     const automatic = automaticToolbarKinds(settings.context);
     const items = settings.toolbar?.filter(item => !item.placement) ?? automatic.map(kind => ({
       kind, icon: toolbarIcons[kind], ...(kind === 'presence' && { presence_dynamic_icon: true }),
+      ...settings.toolbar_overrides[kind], automatic: true,
     }));
     if ((settings.fullscreen || settings.page) && !items.some(item => item.kind === 'settings')) {
       items.push({ kind: 'settings', icon: toolbarIcons.settings, adminOnly: !settings.fullscreen });
@@ -1357,9 +1539,7 @@ export class BayitDashboard extends HTMLElement {
       element.dataset.role = kind;
       if (kind !== 'link') {
         element.setAttribute('aria-haspopup', 'dialog');
-        if (settings.page) preserveToolbarPopupPress(element, kind, panel.id || kind,
-          () => this.isConnected && !this.nodes.modal.open && !this.homeEditing,
-          () => this.popupHistoryPath === this.ownerDocument.defaultView.location.pathname && isActiveDashboardPage(this));
+        if (settings.page) this.preserveToolbarPress(element, panel);
       }
       const badge = ['presence', 'activity'].includes(kind) ? make('span', 'badge') : null;
       if (badge) {
@@ -1372,30 +1552,47 @@ export class BayitDashboard extends HTMLElement {
         if (kind === 'link') return location.assign(item.path);
         this.openPanel(kind, element, undefined, undefined, panel, undefined, { activation });
       };
-      const needsContent = !settings.toolbar && (kind === 'overview' || contextKeys.includes(kind));
+      const discovered = kind === 'overview' ? settings.overview : settings.context[kind];
+      const missingContent = !settings.toolbar && (kind === 'overview' || contextKeys.includes(kind)) &&
+        !toolbarPanelHasContents(settings.toolbar_overrides[kind], discovered);
       this.nodes.toolbarActions.append(element);
-      return { kind, element, badge, entities, needsContent, panel, presenceIds };
+      return { kind, element, badge, missingContent, panel, presenceIds };
     });
+    this.screensToolbar = undefined;
+    if (settings.page) this.mountScreensButton();
   }
 
   canEditHome() {
     return this.config?.page === true && this._hass?.user?.is_admin === true;
   }
 
-  async beginHomeEditing(control) {
-    if (!this.canEditHome() || (this.canSyncAppearance() && this.appearanceSave)) return;
+  async beginHomeEditing(control, { roomId, activation, guided = false, retainPanel = false } = {}) {
+    if (!this.canEditHome() || this.homeEditing || (this.canSyncAppearance() && this.appearanceSave)) return;
     const panel = this.panel;
     const userId = this._hass.user.id;
+    const epoch = this.setupAuthorityEpoch;
     const view = this.ownerDocument.defaultView;
+    const drafts = setupDraftStore(view);
     const path = view.location.pathname;
-    const current = () => this.panel === panel && this.nodes.modal.open && !this.nodes.modal.hasAttribute('data-closing') &&
-      view.location.pathname === path && this._hass?.user?.id === userId && this.canEditHome();
+    const current = () => control.isConnected && this.panel === panel && !this.nodes.modal.hasAttribute('data-closing') &&
+      view.location.pathname === path && this.setupAuthorityEpoch === epoch &&
+      this._hass?.user?.id === userId && this.canEditHome();
     control.disabled = true;
     try {
-      await loadConfiguration(this._hass, path);
+      let base = await loadConfiguration(this._hass, path);
+      const pending = drafts.get(userId, base.urlPath)?.pendingSave;
+      if (pending) {
+        await pending.catch(() => {});
+        base = await loadConfiguration(this._hass, path);
+      }
       if (!current() || (this.canSyncAppearance() && this.appearanceSave)) return;
-      this.dismissPanel({ immediate: true, restoreFocus: false });
-      this.setHomeEditing(true);
+      this.homeSession = drafts.restore(userId, base) ?? { base, draft: base.strategy };
+      this.homeSession.undo ??= [];
+      this.homeEditGuided = guided;
+      if (!roomId && panel && !retainPanel) this.dismissPanel({ immediate: true, restoreFocus: false });
+      this.setHomeEditing(true, { focus: !roomId && !retainPanel });
+      if (roomId) this.openRoomForEditing(roomId, this.roomViews.get(roomId)?.editActions?.firstElementChild, activation);
+      return this.homeEditing;
     } catch (error) {
       if (current()) this.announce(this.configurationErrorText(error));
     } finally {
@@ -1405,15 +1602,22 @@ export class BayitDashboard extends HTMLElement {
 
   buildHomeEditBar() {
     const n = this.nodes;
-    const add = button('control-button', '', 'mdi:plus');
-    const rooms = button('control-button', '', 'mdi:home-edit-outline');
-    const settings = button('control-button', '', 'mdi:tune-variant');
-    const done = button('control-button', '', 'mdi:check');
+    const add = homeButton('control-button', this.t('home_edit_add_room'), 'mdi:plus');
+    const rooms = homeButton('control-button', this.t('home_edit_manage_rooms'), 'mdi:home-edit-outline');
+    const settings = homeButton('control-button', this.t('home_edit_settings'), 'mdi:tune-variant');
+    const done = homeButton('control-button', this.t('home_edit_done'), 'mdi:check');
+    const undo = homeButton('control-button home-edit-undo', this.t('home_edit_undo'), 'mdi:undo-variant');
     for (const [control, role, key] of [[add, 'add', 'home_edit_add_room'],
       [rooms, 'rooms', 'home_edit_manage_rooms'], [settings, 'settings', 'home_edit_settings'],
       [done, 'done', 'home_edit_done']]) {
       control.dataset.role = 'home-edit-' + role;
-      control.append(make('span', '', this.t(key)));
+      control.append(make('span', 'home-edit-full-label', this.t(role === 'settings' ? 'home_edit_settings_short' : key)));
+      if (role === 'add' || role === 'rooms') {
+        const compactLabel = make('span', 'home-edit-compact-label',
+          this.t(role === 'add' ? 'home_edit_add_short' : 'home_edit_rooms_short'));
+        compactLabel.setAttribute('aria-hidden', 'true');
+        control.append(compactLabel);
+      }
     }
     add.setAttribute('aria-haspopup', 'dialog');
     rooms.setAttribute('aria-haspopup', 'dialog');
@@ -1422,18 +1626,31 @@ export class BayitDashboard extends HTMLElement {
     rooms.onclick = activation => this.openHomeEditor(rooms, activation, { manage: true });
     settings.onclick = activation => this.openHomeEditor(settings, activation);
     done.onclick = activation => {
-      if (this.homeEditDraft()) this.openHomeEditor(done, activation, { review: true });
+      if (this.homeEditDraft()) this.openHomeEditor(done, activation, { review: true, autoSave: true });
       else this.setHomeEditing(false);
     };
+    undo.onclick = () => this.undoHomeChange();
+    n.homeEditUndo = undo;
+    n.homeEditDone = done.lastElementChild;
+    n.homeEditGuide = make('p', 'home-edit-guide', this.t('home_edit_guide'));
+    n.homeEditBar.insertBefore(n.homeEditGuide, n.homeEditActions);
     n.homeEditAdd = add;
-    n.homeEditActions.replaceChildren(add, rooms, settings, done);
+    n.homeEditActions.replaceChildren(add, rooms, settings, undo, done);
+    n.homeEditBar.append(n.discoveryEntry);
   }
 
   setHomeEditing(enabled, { focus = true } = {}) {
     const editing = enabled && this.canEditHome();
     if (this.homeEditing === editing) return;
     this.homeEditing = editing;
-    this.syncHomeEditing();
+    if (editing && this.homeSession && this.homeEditDraft()) this.refreshHomeDraft({ roomPopup: false });
+    else if (!editing && this.config.rooms !== this.savedHomeRooms) this.paintHomeRooms(this.savedHomeRooms);
+    else this.syncHomeEditing();
+    if (!editing) {
+      this.homeSession = undefined;
+      this.homeEditGuided = false;
+      this.homeEditPreviewPending = false;
+    }
     if (focus) {
       const control = editing ? this.nodes.homeEditAdd
         : this.toolbarViews.find(view => view.kind === 'settings' && !view.element.hidden)?.element;
@@ -1451,11 +1668,21 @@ export class BayitDashboard extends HTMLElement {
     this.updateHomeEditCaption();
     for (const view of this.roomViews.values()) {
       if (editing && !view.editActions) {
-        view.editActions = this.buildRoomEditActions(view.room);
-        view.article.append(view.editActions);
+        view.editActions = this.buildRoomEditActions(view);
+        const shortcuts = this.buildShortcutEditor(view.room);
+        view.shortcutEditor = shortcuts.row;
+        view.shortcutManage = shortcuts.manage;
+        if (shortcuts.manage) view.article.append(shortcuts.manage);
+        view.article.append(shortcuts.row, view.editActions);
       }
       if (view.editActions) view.editActions.hidden = !editing;
-      view.heading.inert = view.quick.inert = editing;
+      const editsProperties = editing && view.room.id !== this.config.homeDiscovery?.unassignedRoom;
+      view.heading.inert = editing && !editsProperties;
+      view.heading.toggleAttribute('data-edit-properties', editsProperties);
+      label(view.heading, editsProperties ? this.t('home_edit_room_options') + ' · ' + view.room.name : view.room.name);
+      view.quick.inert = editing;
+      if (view.shortcutEditor) view.shortcutEditor.hidden = !editing || !view.shortcutEditor.childElementCount;
+      if (view.shortcutManage) view.shortcutManage.hidden = !editing;
       if (view.turnOff) view.turnOff.inert = editing;
     }
     this.updateEmptySetup();
@@ -1467,20 +1694,153 @@ export class BayitDashboard extends HTMLElement {
   }
 
   homeEditDraft() {
-    const path = this.ownerDocument.defaultView.location.pathname.split('/')[1];
-    return setupDrafts.get(JSON.stringify([this._hass?.user?.id, path]));
+    if (!this.canEditHome()) return;
+    const view = this.ownerDocument.defaultView;
+    return setupDraftStore(view).get(this._hass.user.id, view.location.pathname.split('/')[1]);
   }
 
   updateHomeEditCaption() {
     const caption = this.t('home_edit_mode');
-    setText(this.nodes.homeEditCaption, this.homeEditing && this.homeEditDraft()
-      ? caption + ' · ' + this.t('home_edit_unsaved') : caption);
+    const draft = Boolean(this.homeEditDraft());
+    this.updateHomeEditResume();
+    const pending = this.homeEditing && draft;
+    this.nodes.homeEditBar.toggleAttribute('data-dirty', pending);
+    setText(this.nodes.homeEditCaption, pending ? caption + ' · ' + this.t('home_edit_unsaved') : caption);
+    if (this.nodes.homeEditGuide) this.nodes.homeEditGuide.hidden = !this.homeEditGuided || pending || !this.roomViews.size;
+    if (this.nodes.homeEditUndo) this.nodes.homeEditUndo.disabled = !this.homeSession?.undo?.length;
+  }
+
+  updateHomeEditResume() {
+    const { resumeDraft } = this.nodes;
+    const draft = !this.homeEditing && this.homeEditDraft();
+    resumeDraft.hidden = !draft || Boolean(draft.pendingSave);
+    if (!resumeDraft.hidden) {
+      const caption = this.t('home_edit_resume');
+      if (resumeDraft.getAttribute('aria-label') !== caption) label(resumeDraft, caption);
+      setText(resumeDraft.lastElementChild, caption);
+    }
+  }
+
+  previewHomeRooms(strategy) {
+    const raw = generateDashboard(strategy, this._hass).views[0].cards[0];
+    return normalizeDashboardConfig(raw).rooms;
+  }
+
+  paintHomeRooms(rooms) {
+    const scroll = this.nodes.roomScroll.scrollTop;
+    this.config.rooms = rooms;
+    this.nodes.shell.style.setProperty('--bayit-room-rows', String(Math.max(1, Math.ceil(rooms.length / 2))));
+    this.nodes.shell.style.setProperty('--bayit-room-rows-wide', String(Math.max(1, Math.ceil(rooms.length / 4))));
+    this.buildRooms();
+    this.syncHomeEditing();
+    this.applyPreferences();
+    this.update();
+    this.nodes.roomScroll.scrollTop = scroll;
+  }
+
+  refreshHomeDraft({ roomPopup = true, focus, retainEditor = false, editor } = {}) {
+    const session = this.homeSession;
+    if (!session || !this.homeEditing) return;
+    const roomId = roomPopup && this.panel?.editRoom && this.panel.room.id;
+    const scroll = this.nodes.modalBody.scrollTop;
+    this.paintHomeRooms(this.homeEditDraft() ? this.previewHomeRooms(session.draft) : this.savedHomeRooms);
+    if (roomId) {
+      const room = this.roomViews.get(roomId)?.room;
+      if (!room) return this.dismissPanel({ immediate: true });
+      this.panel.room = room;
+      if (roomPopup === 'metadata' || roomPopup === 'organizer' || retainEditor) {
+        const { modal, modalTitle, modalHeadingActions, content } = this.nodes;
+        modal.setAttribute('aria-label', room.name);
+        modalTitle.replaceChildren(icon(room.icon, true), room.name);
+        const undo = modalHeadingActions.querySelector('[data-role=room-undo]');
+        if (undo) undo.disabled = !session.undo.length;
+        if (retainEditor && focus?.startsWith('device:')) {
+          const entity = focus.slice('device:'.length);
+          const device = room.entities.find(item => item.entity === entity);
+          if (device) {
+            for (const view of this.deviceViews.values()) {
+              if (view.config.entity === entity && view.room) view.config = device;
+            }
+            const control = [...content.querySelectorAll('[data-edit-focus]')]
+              .find(item => item.dataset.editFocus === focus);
+            if (control) label(control, this.t('home_edit_edit_device').replace('{name}', device.room_name || device.name || entity));
+            this.updateDevices();
+          }
+        }
+        return;
+      }
+      this.paintRoomDraft(room, { editor });
+      this.nodes.modalBody.scrollTop = focus === 'room-properties' ? 0 : scroll;
+      if (focus) {
+        const control = [...this.nodes.content.querySelectorAll('[data-edit-focus]')]
+          .find(element => element.dataset.editFocus === focus);
+        if (control) {
+          revealWithinScroll(this.nodes.modalBody, control);
+          control.focus({ preventScroll: true });
+        }
+      }
+    } else if (focus) {
+      [...this.nodes.rooms.querySelectorAll('[data-edit-focus]')]
+        .find(control => control.dataset.editFocus === focus)?.focus({ preventScroll: true });
+    }
+  }
+
+  recordHomeDraft(session, next, { repaint = true, coalesce, ...preview } = {}) {
+    if (session.pendingSave || JSON.stringify(session.draft) === JSON.stringify(next)) return false;
+    session.undo ??= [];
+    if (!coalesce || session.lastCoalesce !== coalesce || !session.undo.length) {
+      session.undo.push(session.draft);
+      if (session.undo.length > 40) session.undo.shift();
+    }
+    session.lastCoalesce = coalesce;
+    session.draft = next;
+    this.rememberHomeDraft(session);
+    if (repaint) this.refreshHomeDraft(preview);
+    return true;
+  }
+
+  rememberHomeDraft(session) {
+    const drafts = setupDraftStore(this.ownerDocument.defaultView);
+    const userId = this._hass?.user?.id;
+    if (JSON.stringify(session.draft) === JSON.stringify(session.base.strategy)) {
+      drafts.remove(userId, session.base.urlPath, session);
+    } else drafts.remember(userId, session);
+    this.updateHomeEditCaption();
+  }
+
+  applyInlineEdit(action, focus, options) {
+    const session = this.homeSession;
+    if (!session || !this.homeEditing || !this.canEditHome()) return false;
+    return this.recordHomeDraft(session, action(session.draft), { ...options, focus });
+  }
+
+  undoHomeChange() {
+    const session = this.homeSession;
+    if (!this.homeEditing || !this.canEditHome() || !session?.undo?.length || session.pendingSave) return;
+    const organizer = this.panel?.roomOrganizer?.snapshot();
+    session.draft = session.undo.pop();
+    session.lastCoalesce = undefined;
+    this.rememberHomeDraft(session);
+    this.refreshHomeDraft({ editor: organizer && { organizer } });
+    if (this.panel?.editRoom) {
+      const undo = this.nodes.modalHeadingActions.querySelector('[data-role=room-undo]');
+      if (undo && !undo.disabled) undo.focus({ preventScroll: true });
+      else this.panel.roomOrganizer?.focus();
+    }
+  }
+
+  openRoomForEditing(roomId, source, activation, editor) {
+    if (!this.homeEditing || !this.homeSession || !this.canEditHome()) return;
+    const room = this.roomViews.get(roomId)?.room;
+    if (room) this.openPanel('room', source, room, undefined, undefined, undefined,
+      { activation, editRoom: true, roomEditor: editor });
   }
 
   openHomeEditor(source, activation, setupTarget) {
     if (!this.homeEditing || !this.canEditHome()) return;
-    const setupTitle = setupTarget?.manage ? this.t('home_edit_manage_rooms')
-      : setupTarget?.focus === 'contents' ? source.getAttribute('aria-label') : undefined;
+    const setupTitle = setupTarget?.create ? this.t('home_edit_add_room')
+      : setupTarget?.manage ? this.t('home_edit_manage_rooms')
+        : setupTarget?.focus === 'contents' ? source.getAttribute('aria-label') : undefined;
     this.openSetup(source, { activation, setupTarget, setupTitle });
   }
 
@@ -1497,16 +1857,21 @@ export class BayitDashboard extends HTMLElement {
       (!effectSource || this.entityVisible(effectSource)));
   }
 
-  quickAction(config, source, room, { details = true, shortcutCurrent } = {}) {
-    const model = this.model(config);
+  quickCommand(config, model) {
     const { domain, state } = model;
     let action;
     if (domain === 'cover') action = this.coverIsMoving(model)
       ? 'stop' : state === 'open' ? 'close' : state === 'closed' ? 'open' : undefined;
     else if (domain === 'lock') action = state === 'locked' ? 'unlock' : state === 'unlocked' ? 'lock' : undefined;
     else if (powerDomains.has(domain) && !config.kind) action = state === 'off' ? 'turn_on' : 'turn_off';
-    if (action && model.actions[action] && canSendDeviceCommands(this._hass)) {
-      this.requestAction(config, action, undefined, source, { confirmShortcut: domain === 'lock', shortcutCurrent });
+    if (action && model.actions[action] && canSendDeviceCommands(this._hass)) return action;
+  }
+
+  quickAction(config, source, room, { details = true, shortcutCurrent } = {}) {
+    const model = this.model(config);
+    const action = this.quickCommand(config, model);
+    if (action) {
+      this.requestAction(config, action, undefined, source, { confirmShortcut: model.domain === 'lock', shortcutCurrent });
     } else if (details) this.openDeviceDetails(config, source, room);
   }
 
@@ -1539,31 +1904,55 @@ export class BayitDashboard extends HTMLElement {
     else this.moreInfo(config, source);
   }
 
-  openShortcutDetails(config, source, room) {
+  shortcutDetailDestination(config, room) {
     const route = room.shortcutDetailRoutes?.[config.entity];
+    if (route === 'native') return { native: true };
+    const panel = route && this.popupToolbar(route.slice('panel:'.length));
+    if (panel && panel.kind !== 'settings' && panel.placement !== 'settings') return { panel };
     const alternate = room.shortcutDetailEntities[config.entity];
-    if (route || alternate) {
-      const states = this._hass?.states ?? {};
-      const registry = this._hass?.entities;
-      const hidden = this.config.hiddenEntities;
-      const visible = entity => isVisibleEntity(entity, states, registry, hidden);
-      const active = () => this.isConnected && source.isConnected && this.roomViews.get(room.id)?.room === room;
-      if (!active() || !visible(config.entity)) return;
-      if (route === 'native') {
-        this.moreInfo(config, source, { shortcutActive: active });
-        return;
-      }
-      const panel = route && this.popupToolbar(route.slice('panel:'.length));
-      if (panel && panel.kind !== 'settings' && panel.placement !== 'settings') {
-        this.openPanel(panel.kind, source, undefined, undefined, panel);
-        return;
-      }
-      if (alternate && visible(alternate)) {
-        this.openPanel('device', source, room, alternate);
-        return;
-      }
+    const device = alternate && this.entityVisible(alternate) && room.entities.find(item => item.entity === alternate);
+    return { device: device || config };
+  }
+
+  openShortcutDetails(config, source, room) {
+    const active = () => this.isConnected && source.isConnected && this.roomViews.get(room.id)?.room === room;
+    if (!active() || !this.entityVisible(config.entity)) return;
+    const { native, panel, device } = this.shortcutDetailDestination(config, room);
+    if (native) this.moreInfo(config, source, { shortcutActive: active });
+    else if (panel) this.openPanel(panel.kind, source, undefined, undefined, panel);
+    else this.openDeviceDetails(device, source, room);
+  }
+
+  describeShortcut(control, config, model, room, stale, powerAction) {
+    const { el, powerConfig, details } = control;
+    const name = model.name || config.name || config.entity;
+    const none = this.t('shortcut_guide_none');
+    const ownDetails = this.t('shortcut_guide_details');
+    const action = stale ? undefined : powerConfig ? powerAction : this.quickCommand(config, model);
+    const destination = !stale && details ? this.shortcutDetailDestination(config, room) : null;
+    let hold = none;
+    if (destination?.native) hold = this.t('shortcut_guide_native');
+    else if (destination?.panel) {
+      const panel = destination.panel;
+      hold = this.t('shortcut_guide_open_named').replace('{name}', () => panel.name || panel.label || this.t(panel.kind));
+    } else if (destination?.device) {
+      const target = destination.device;
+      hold = target === config ? ownDetails : this.t('shortcut_guide_open_named')
+        .replace('{name}', () => target.popup_name || target.name || this.model(target).name);
     }
-    this.openDeviceDetails(config, source, room);
+    const actionModel = action && model.actions[action];
+    const confirmation = Boolean(action && (model.domain === 'lock' || actionModel?.requiresConfirmation));
+    const opensDetails = !stale && !action && details;
+    const tap = action ? (confirmation ? this.t('shortcut_guide_confirm').replace('{action}', this.actionLabel(action))
+      : this.actionLabel(action)) : opensDetails ? (powerConfig ? hold : ownDetails) : none;
+    const tapKind = confirmation || opensDetails ? 'panel' : action ? 'command' : 'none';
+    if (el.dataset.shortcutTap !== tapKind) el.dataset.shortcutTap = tapKind;
+    const description = this.t('shortcut_guide_description')
+      .replace('{tap}', () => tap).replace('{hold}', () => hold);
+    if (el.getAttribute('aria-description') !== description) el.setAttribute('aria-description', description);
+    const tooltip = el.getAttribute('aria-label') + '\n' + description;
+    if (el.title !== tooltip) el.title = tooltip;
+    control.gestures = { name, tap, hold };
   }
 
   coverIsMoving(model) {
@@ -1590,16 +1979,21 @@ export class BayitDashboard extends HTMLElement {
       article.dataset.room = room.id;
       const heading = button('room-title');
       label(heading, room.name);
-      const chevron = icon(this.config.locale === 'he' ? 'mdi:chevron-left' : 'mdi:chevron-right', true);
-      chevron.className = 'chevron';
+      const editGlyph = icon('mdi:pencil-outline', true);
+      editGlyph.className = 'room-title-edit-icon';
+      editGlyph.setAttribute('aria-hidden', 'true');
       const count = make('span', 'room-count');
       count.setAttribute('aria-hidden', 'true');
       const name = make('span', 'room-name', room.name);
-      heading.append(icon(room.icon, true), name, count, chevron);
+      heading.append(icon(room.icon, true), name, count, editGlyph);
       const openRoom = activation => {
         if (!this.homeEditing) this.openPanel('room', heading, room, undefined, undefined, undefined, { activation });
       };
-      heading.onclick = openRoom;
+      heading.onclick = activation => {
+        if (heading.hasAttribute('data-edit-properties')) {
+          this.openRoomForEditing(room.id, heading, activation, { properties: true });
+        } else openRoom(activation);
+      };
       bindDeviceDetails(heading, activation => {
         if (!n.modal.open) openRoom(activation);
       }, { pointerSurface: article });
@@ -1620,6 +2014,9 @@ export class BayitDashboard extends HTMLElement {
       for (const config of roomShortcutDevices(room)) {
         const el = homeButton('quick-button', config.name || config.entity, config.icon);
         el.dataset.entity = config.entity;
+        const marker = make('span', 'shortcut-tap-chevron');
+        marker.setAttribute('aria-hidden', 'true');
+        el.append(marker);
         const details = !room.shortcutNoDetails?.has(config.entity);
         let powerConfig;
         if (room.shortcutPower.has(config.entity)) {
@@ -1655,7 +2052,7 @@ export class BayitDashboard extends HTMLElement {
           };
           bindDeviceDetails(el, details ? showDetails : undefined, { holdOnRelease: true });
         }
-        shortcut.set(config.entity, { el, powerConfig });
+        shortcut.set(config.entity, { el, powerConfig, details });
         quick.append(el);
       }
       article.append(status, quick, heading);
@@ -1678,26 +2075,450 @@ export class BayitDashboard extends HTMLElement {
     n.empty.hidden = !n.roomScroll.hidden;
   }
 
-  buildRoomEditActions(room) {
+  buildRoomEditActions({ room, article }) {
     const actions = make('div', 'room-edit-actions');
     actions.hidden = true;
-    for (const [key, glyph, target] of [
-      ['home_edit_room', 'mdi:pencil-outline', { focus: 'name' }],
-      ['home_edit_add_device', 'mdi:plus', { focus: 'devices' }],
-      ['home_edit_manage_devices', 'mdi:format-list-bulleted', { focus: 'contents' }],
-      ['home_edit_shortcuts', 'mdi:lightning-bolt-outline', { shortcuts: true }],
-    ]) {
-      const control = button('room-edit-button', '', glyph);
-      const caption = this.t(key);
-      label(control, caption + ' · ' + room.name);
-      control.setAttribute('aria-haspopup', 'dialog');
-      if (target.focus === 'contents') control.classList.add('room-edit-manage-devices');
-      if (target.shortcuts) control.classList.add('room-edit-shortcuts');
-      control.append(make('span', '', caption));
-      control.onclick = activation => this.openHomeEditor(control, activation, { roomId: room.id, ...target });
-      actions.append(control);
-    }
+    const unassigned = this.config.homeDiscovery?.unassignedRoom;
+    const wording = room.id === unassigned ? homeDiscoveryTitle(this.config.locale) : this.t('home_edit_room_devices');
+    const edit = homeButton('room-edit-button', wording + ' · ' + room.name,
+      room.id === unassigned ? 'mdi:home-search-outline' : 'mdi:pencil-outline');
+    edit.append(make('span', '', wording));
+    edit.setAttribute('aria-haspopup', 'dialog');
+    edit.dataset.editFocus = 'room:' + room.id;
+    edit.onclick = activation => room.id === unassigned ? this.openHomeDiscovery(edit, activation)
+      : this.openRoomForEditing(room.id, edit, activation);
+    actions.append(edit);
+    if (room.id !== unassigned) actions.append(this.makeReorderHandle({
+      item: article, id: room.id, name: room.name, focus: 'reorder-room:' + room.id,
+      entries: () => [...this.roomViews.values()].filter(view => view.room.id !== unassigned)
+        .map(view => ({ id: view.room.id, node: view.article })),
+      move: reorderHomeRooms,
+    }));
     return actions;
+  }
+
+  makeReorderHandle({ item, id, name, entries, move, focus, glyph = 'mdi:drag' }) {
+    const handle = homeButton('control-button home-reorder', this.t('home_edit_move').replace('{name}', name), glyph);
+    handle.dataset.dragLabel = name;
+    handle.dataset.editFocus = focus;
+    handle.setAttribute('aria-keyshortcuts', 'ArrowLeft ArrowRight ArrowUp ArrowDown');
+    bindHomeReorder(handle, {
+      item, id, items: entries,
+      onMove: (source, target) => {
+        const order = entries().map(entry => entry.id);
+        const next = moveHomeItem(order, source, target);
+        if (next !== order && this.applyInlineEdit(strategy => move(strategy, next), focus)) {
+          this.announce(this.t('home_edit_moved').replace('{name}', name));
+        }
+      },
+      keyboardTarget: key => {
+        const cells = entries();
+        const index = cells.findIndex(entry => entry.id === id);
+        if (index < 0) return undefined;
+        if (key === 'ArrowLeft' || key === 'ArrowRight') {
+          const rtl = getComputedStyle(item.parentElement).direction === 'rtl';
+          return cells[index + ((key === 'ArrowLeft') === rtl ? 1 : -1)]?.id;
+        }
+        const up = key === 'ArrowUp';
+        const search = up ? cells.slice(0, index).reverse() : cells.slice(index + 1);
+        const bounds = item.getBoundingClientRect();
+        return search.find(entry => {
+          const next = entry.node.getBoundingClientRect();
+          return (up ? next.bottom <= bounds.top : next.top >= bounds.bottom) &&
+            Math.abs(next.left - bounds.left) < Math.max(10, bounds.width / 2);
+        })?.id ?? cells[index + (up ? -1 : 1)]?.id;
+      },
+    });
+    return handle;
+  }
+
+  buildShortcutEditor(room) {
+    const row = make('div', 'home-shortcut-edit');
+    row.setAttribute('aria-label', this.t('home_edit_shortcuts'));
+    const entries = () => Array.from(row.querySelectorAll('[data-shortcut-edit]'),
+      node => ({ id: node.dataset.shortcutEdit, node }));
+    for (const device of roomShortcutDevices(room)) {
+      const tile = make('div', 'home-shortcut-edit-tile');
+      tile.dataset.shortcutEdit = device.entity;
+      const name = device.room_name || device.name || device.entity;
+      const edit = this.makeReorderHandle({
+        item: tile, id: device.entity, name, glyph: device.icon, entries,
+        focus: 'reorder-shortcut:' + room.id + ':' + device.entity,
+        move: (strategy, next) => setRoomShortcuts(strategy, room, next),
+      });
+      edit.setAttribute('aria-haspopup', 'dialog');
+      edit.setAttribute('aria-label', name + ' · ' + this.t('home_edit_shortcuts'));
+      edit.onclick = activation => this.openRoomForEditing(room.id, edit, activation, { device: device.entity });
+      tile.append(edit);
+      row.append(tile);
+    }
+    let manage;
+    if (room.id !== this.config.homeDiscovery?.unassignedRoom) {
+      const caption = this.t('home_edit_manage_shortcuts').replace('{room}', () => room.name);
+      manage = homeButton('control-button home-shortcut-manage', caption, 'mdi:view-grid-outline');
+      manage.dataset.role = 'edit-room-shortcuts';
+      manage.setAttribute('aria-haspopup', 'dialog');
+      const count = make('bdi', '', currentRoomShortcuts(room).length + '/' + MAX_ROOM_SHORTCUTS);
+      count.dir = 'ltr';
+      manage.append(make('span', '', this.t('home_edit_shortcuts')), count);
+      manage.onclick = activation => this.openRoomForEditing(room.id, manage, activation, { shortcuts: true });
+    }
+    return { row, manage };
+  }
+
+  addRoomEditLauncher(room) {
+    if (!this.canEditHome()) return;
+    const unassigned = room.id === this.config.homeDiscovery?.unassignedRoom;
+    const control = homeButton('round-action', unassigned ? homeDiscoveryTitle(this.config.locale) : this.t('home_edit_room'),
+      unassigned ? 'mdi:home-search-outline' : 'mdi:pencil-outline');
+    control.dataset.role = 'room-edit';
+    control.onclick = activation => unassigned ? this.openHomeDiscovery(control, activation)
+      : void this.beginHomeEditing(control, { roomId: room.id, activation });
+    const actions = this.nodes.modalHeadingActions;
+    actions.hidden = false;
+    actions.append(control);
+  }
+
+  editRoomCandidates(room, section) {
+    const strategy = this.homeSession.draft;
+    const hass = this._hass;
+    const areas = new Map(dashboardRoomOptions(strategy, hass).map(item => [item.id, item.name]));
+    const members = new Map(room.entities.map(device => [device.entity, device]));
+    return selectableRoomEntities(strategy, hass).flatMap(item => {
+      const { entity } = item;
+      const candidate = members.get(entity) ?? item;
+      const state = hass.states[entity];
+      const type = domainFor(candidate);
+      const naturalGroup = defaultRoomSection(candidate);
+      const accepts = !section || section.key === naturalGroup || (section.id &&
+        (section.key === 'room_devices' || section.key === 'room_lights' && type === 'switch' ||
+          section.key === 'room_weather' && ['sensor', 'weather'].includes(type) ||
+          section.key === 'room_garage' && type === 'cover' ||
+          section.key === 'room_media' && type === 'media_player' ||
+          section.key === 'room_vacuum' && type === 'vacuum'));
+      if (!state || !accepts || (members.has(entity) && !room.panelHidden?.has(entity))) return [];
+      const registry = hass.entities?.[entity];
+      const areaId = registry?.area_id ?? registry?.ai ?? hass.devices?.[registry?.device_id ?? registry?.di]?.area_id ??
+        state.attributes?.area_id;
+      return [{ entity, name: candidate.room_name || candidate.name || entity,
+        icon: candidate.room_icon || candidate.icon || DEVICE_ICONS[type] || 'mdi:devices',
+        roomName: areas.get(areaId), suggested: areaId === room.id,
+        available: !['unknown', 'unavailable'].includes(state.state) }];
+    });
+  }
+
+  roomDisplayDevices(room) {
+    const strategy = this.homeSession.draft;
+    const override = roomEditOverride(strategy, room.id);
+    const hiddenMembership = new Set(Array.isArray(override.hidden_entities) ? override.hidden_entities : []);
+    const present = room.entities.filter(device => this.entityVisible(device.entity))
+      .map(device => ({ ...device, visibleInRoom: !room.panelHidden?.has(device.entity) }));
+    if (hiddenMembership.size) {
+      const membership = dashboardRoomMemberships(strategy, this._hass, this.config.locale, { includeLocallyHidden: true })
+        .find(members => members.id === room.id);
+      const eligible = new Set(membership?.entities.filter(entity => hiddenMembership.has(entity)));
+      present.push(...selectableRoomEntities(strategy, this._hass).filter(device => eligible.has(device.entity)).map(device => ({
+        ...device, visibleInRoom: false,
+        room_name: normalizeRoomControlName(override.entity_names?.[device.entity]),
+      })));
+    }
+    return present.map(device => ({
+      entity: device.entity, name: device.room_name || device.name || device.entity,
+      icon: device.room_icon || device.icon || DEVICE_ICONS[domainFor(device)] || 'mdi:devices',
+      visibleInRoom: device.visibleInRoom,
+    }));
+  }
+
+  paintRoomDraft(room, { editor, focusProperties = false } = {}) {
+    const n = this.nodes;
+    const panel = this.panel;
+    if (!panel?.editRoom || !this.homeSession || !this.canEditHome()) return;
+    panel.roomOrganizer = undefined;
+    const roomOptions = dashboardRoomOptions(this.homeSession.draft, this._hass);
+    const nativeArea = roomOptions.some(item => item.id === room.id && !item.custom);
+    const unassigned = this.config.homeDiscovery?.unassignedRoom === room.id;
+    n.modal.setAttribute('aria-label', room.name);
+    n.modal.setAttribute('data-room-draft', '');
+    n.modalTitle.replaceChildren(icon(room.icon, true), room.name);
+    const undo = homeButton('round-action', this.t('home_edit_undo'), 'mdi:undo-variant');
+    undo.dataset.role = 'room-undo';
+    undo.disabled = !this.homeSession.undo.length;
+    undo.onclick = () => this.undoHomeChange();
+    n.modalHeadingActions.replaceChildren(undo);
+    n.modalHeadingActions.hidden = false;
+    const change = (action, target, options) => {
+      if (this.panel !== panel || !n.modal.open || n.modal.hasAttribute('data-closing')) return false;
+      return this.applyInlineEdit(action, target, options);
+    };
+    const tools = make('div', 'room-draft-tools');
+    const slot = make('div', 'room-draft-editor');
+    const focusControl = target => [...n.content.querySelectorAll('[data-edit-focus]')]
+      .find(control => control.dataset.editFocus === target)?.focus({ preventScroll: true });
+    const closeEditor = target => {
+      n.content.removeAttribute('data-display-organizing');
+      slot.replaceChildren();
+      focusControl(target);
+    };
+    const mount = (component, anchor = tools, focusEditor = true) => {
+      anchor.after(slot);
+      slot.replaceChildren(component.element);
+      if (focusEditor) {
+        component.focus();
+        const active = this.shadowRoot.activeElement;
+        if (slot.contains(active)) revealWithinScroll(n.modalBody, active);
+      }
+    };
+    const picker = (section, anchor, focusEditor) => {
+      const target = section ? 'add-group:' + (section.id || section.key) : 'room-add';
+      mount(createRoomDevicePicker({
+        document: this.ownerDocument, locale: this.config.locale,
+        candidates: this.editRoomCandidates(room, section),
+        sectionName: section?.title, icon: glyph => icon(glyph, true),
+        onCancel: () => closeEditor(target),
+        onAdd: entity => {
+          if (!this.editRoomCandidates(room, section).some(item => item.entity === entity)) return false;
+          return change(strategy => addRoomDevice(strategy, { ...room, nativeArea }, entity, section?.id), 'device:' + entity);
+        },
+      }), anchor, focusEditor);
+    };
+    const editDisplay = ({ initialTab = 'room', candidateEntity, fromCard = false, focusEditor = true, initialState } = {}) => {
+      n.content.setAttribute('data-display-organizing', '');
+      const devices = this.roomDisplayDevices(room);
+      const organizer = createRoomVisibilityEditor({
+        document: this.ownerDocument, locale: this.config.locale, roomName: room.name,
+        devices, initialTab, candidateEntity, initialState, maxShortcuts: MAX_ROOM_SHORTCUTS,
+        shortcuts: currentRoomShortcuts(room),
+        automaticShortcuts: roomShortcutSettings(this.homeSession.draft, room.id).automatic,
+        automaticOrder: () => currentRoomShortcuts({ ...panel.room, shortcuts: undefined }),
+        icon: glyph => icon(glyph, true),
+        onClose: () => {
+          if (fromCard) this.dismissPanel();
+          else this.refreshHomeDraft({ focus: 'room-display' });
+        },
+        onChange: patch => {
+          if (this.panel !== panel || !this.homeSession || !this.canEditHome()) return false;
+          const current = panel.room;
+          const eligible = new Set(this.roomDisplayDevices(current).map(device => device.entity));
+          if (patch.visibility?.some(({ entity }) => !eligible.has(entity)) ||
+              patch.shortcuts?.some(entity => !eligible.has(entity))) return false;
+          return change(strategy => editRoomDisplay(strategy, current, patch), undefined, { roomPopup: 'organizer' });
+        },
+      });
+      panel.roomOrganizer = organizer;
+      mount(organizer, tools, focusEditor);
+      n.modalBody.scrollTop = 0;
+    };
+    let showProperties;
+    if (!unassigned) {
+      const tool = (className, key, glyph) => {
+        const caption = this.t(key);
+        const control = homeButton(className, caption, glyph);
+        control.append(make('span', '', caption));
+        return control;
+      };
+      const display = tool('control-button room-display-entry', 'home_edit_display', 'mdi:view-dashboard-outline');
+      display.dataset.role = 'edit-room-display';
+      display.dataset.editFocus = 'room-display';
+      display.onclick = () => editDisplay();
+      tools.append(display);
+      const properties = tool('control-button', 'home_edit_room_options', 'mdi:pencil-outline');
+      properties.dataset.editFocus = 'room-properties';
+      showProperties = () => {
+        const room = panel.room;
+        const saved = roomEditOverride(this.homeSession.draft, room.id);
+        const temperatureCandidates = room.entities.filter(device => device.entity === saved.room_temperature_entity ||
+          supportsRoomTemperatureSource(device.entity, this._hass.states[device.entity]?.attributes)).map(device => {
+          const record = this._hass.states[device.entity];
+          const value = device.entity.startsWith('climate.') ? record?.attributes.current_temperature : record?.state;
+          return { entity: device.entity, name: device.room_name || device.name || device.entity,
+            valueText: value != null && Number.isFinite(Number(value)) ? value + '°' : undefined };
+        });
+        mount(createRoomInspector({
+          document: this.ownerDocument, locale: this.config.locale,
+          current: { name: room.name, icon: room.icon, temperatureEntity: saved.room_temperature_entity },
+          icons: Object.entries(ROOM_ICONS).map(([glyph, names]) => ({ icon: glyph, name: names[this.config.locale] })),
+          temperatureCandidates, icon: glyph => icon(glyph, true),
+          closeLabel: panel.editPropertiesFromHome ? undefined : this.t('back_to_room'),
+          onClose: () => {
+            if (panel.editPropertiesFromHome) return this.dismissPanel();
+            const scroll = panel.roomPropertiesReturnScroll;
+            delete panel.roomPropertiesReturnScroll;
+            this.paintRoomDraft(panel.room);
+            n.modalBody.scrollTop = scroll;
+            focusControl('room-properties');
+          },
+          onChange: (patch, options) => change(strategy => editRoomAppearance(strategy, room.id, patch),
+            undefined, { ...options, roomPopup: 'metadata' }),
+        }), tools, focusProperties);
+      };
+      properties.onclick = () => {
+        panel.roomPropertiesReturnScroll = n.modalBody.scrollTop;
+        n.modalBody.scrollTop = 0;
+        this.paintRoomDraft(panel.room, { focusProperties: true });
+      };
+      const add = tool('control-button', 'home_edit_add_device', 'mdi:plus');
+      add.dataset.editFocus = 'room-add';
+      add.onclick = () => picker();
+      tools.append(properties, add);
+    }
+    this.roomGraphs?.dispose();
+    this.roomGraphs = undefined;
+    this.deviceViews.clear();
+    this.roomGroupControls = [];
+    n.content.removeAttribute('data-display-organizing');
+    n.content.setAttribute('data-edit-room', '');
+    const propertiesOnly = panel.editPropertiesFromHome || panel.roomPropertiesReturnScroll !== undefined;
+    n.content.toggleAttribute('data-room-properties-only', propertiesOnly);
+    n.homeEditBar.toggleAttribute('data-room-properties-open', propertiesOnly);
+    if (propertiesOnly) {
+      n.content.className = 'devices';
+      n.content.dataset.room = 'true';
+      n.content.replaceChildren(tools, slot);
+      showProperties?.();
+      return;
+    }
+    this.buildDevices(room.entities, room);
+    if (tools.childElementCount) n.content.prepend(tools, slot);
+    else n.content.prepend(slot);
+    const devices = new Map(room.entities.map(device => [device.entity, device]));
+    const showDeviceEditor = (device, anchor, focusEditor) => {
+      mount(this.createRoomDeviceEditor(panel.room, device, change, () => closeEditor('device:' + device.entity),
+        () => editDisplay({ initialTab: 'home', candidateEntity: device.entity })), anchor, focusEditor);
+    };
+    for (const group of n.content.querySelectorAll('.device-group')) {
+      const section = { key: group.dataset.group, id: group.dataset.roomSection,
+        title: group.querySelector('h3')?.textContent || this.t(group.dataset.group) };
+      if (!unassigned) {
+        if (!group.querySelector('h3')) group.prepend(make('h3', 'device-group-title', section.title));
+        const add = homeButton('round-action room-draft-group-add', this.t('home_edit_add_in').replace('{name}', section.title), 'mdi:plus');
+        add.dataset.editFocus = 'add-group:' + (section.id || section.key);
+        add.onclick = () => picker(section, add);
+        group.prepend(add);
+      }
+      const entries = () => Array.from(group.querySelectorAll(':scope > [data-entity]'), node => ({ id: node.dataset.entity, node }));
+      for (const { id, node } of entries()) {
+        const device = devices.get(id);
+        if (!device) continue;
+        for (const child of node.children) child.inert = true;
+        if (unassigned) { node.inert = true; continue; }
+        const name = device.room_name || device.name || id;
+        const tools = make('div', 'room-device-edit-tools');
+        const edit = homeButton('round-action', this.t('home_edit_edit_device').replace('{name}', name), 'mdi:pencil-outline');
+        edit.dataset.editFocus = 'device:' + id;
+        const editDevice = () => {
+          const current = panel.room.entities.find(item => item.entity === id);
+          if (current) showDeviceEditor(current, node);
+        };
+        edit.onclick = editDevice;
+        if (node.matches('.device:not(button)')) {
+          node.onclick = event => {
+            if (!event.target.closest('.room-device-edit-tools, button')) editDevice();
+          };
+        }
+        tools.append(edit, this.makeReorderHandle({
+          item: node, id, name, entries, focus: 'reorder-device:' + id,
+          move: (strategy, ordered) => reorderRoomDevices(strategy, room, ordered, section.id, entries().map(entry => entry.id)),
+        }));
+        node.append(tools);
+      }
+    }
+    if (editor?.organizer && !unassigned) {
+      editDisplay({ initialState: editor.organizer, fromCard: panel.editShortcutsFromHome, focusEditor: false });
+    } else if (editor?.shortcuts && !unassigned) {
+      editDisplay({ initialTab: 'home', fromCard: true, focusEditor: false });
+    }
+    if (editor?.device && !unassigned && devices.has(editor.device)) showDeviceEditor(devices.get(editor.device), tools, false);
+  }
+
+  createRoomDeviceEditor(room, device, change, closeEditor, replaceShortcut) {
+    const entity = device.entity;
+    const element = make('section', 'room-device-inspector');
+    const nativeName = device.name || entity;
+    const heading = make('h3', '', device.room_name || nativeName);
+    const form = make('form', 'room-device-appearance-edit');
+    const field = make('label');
+    const input = make('input');
+    input.maxLength = 80;
+    const override = roomEditOverride(this.homeSession.draft, room.id);
+    let savedName = normalizeRoomControlName(override.entity_names?.[entity]) || undefined;
+    let sharedIcon = normalizeRoomIcon(override.entity_icons?.[entity]);
+    let panelIcon = normalizeRoomIcon(override.panel_entity_icons?.[entity]);
+    const nativeIcon = entityPresentationIcon(this._hass?.states?.[entity], this._hass?.entities?.[entity]);
+    const defaultIcon = this.model(sharedIcon ? { ...device, icon: nativeIcon } : device).icon;
+    const graphIcon = normalizeRoomTemperatureGraphColor(device.room_temperature_graph_color) ? 'mdi:thermometer' : undefined;
+    const update = (appearance, options) => change(strategy => editRoomDeviceAppearance(strategy, room.id, entity, appearance),
+      'device:' + entity, { retainEditor: true, ...options });
+    let nameEdit = {};
+    const saveName = () => {
+      const name = normalizeRoomControlName(input.value) || undefined;
+      if (name === savedName || !update({ name }, { coalesce: nameEdit })) return;
+      savedName = name;
+      setText(heading, name ?? nativeName);
+    };
+    input.enterKeyHint = 'done';
+    input.value = savedName ?? '';
+    input.placeholder = nativeName;
+    input.onfocus = () => { nameEdit = {}; };
+    input.oninput = event => { if (!event.isComposing) saveName(); };
+    input.oncompositionend = input.onchange = saveName;
+    form.onsubmit = event => {
+      event.preventDefault();
+      saveName();
+      input.blur();
+    };
+    field.append(make('span', '', this.t('home_edit_device_name')), input);
+    const keyboardOptions = {
+      document: this.ownerDocument, locale: this.config.locale, renderIcon: glyph => icon(glyph, true),
+    };
+    const panelKeyboard = createIconKeyboard({
+      ...keyboardOptions,
+      label: this.t('home_edit_device_panel_icon'),
+      value: panelIcon,
+      fallback: graphIcon ?? sharedIcon ?? defaultIcon,
+      resetLabel: this.t(graphIcon ? 'home_edit_device_default_icon' : 'home_edit_device_inherited_icon'),
+      onChange: chosen => {
+        saveName();
+        if (update({ panelIcon: chosen })) panelIcon = chosen;
+        else panelKeyboard.setValue(panelIcon);
+      },
+    });
+    const deviceKeyboard = createIconKeyboard({
+      ...keyboardOptions,
+      label: this.t('home_edit_device_icon'),
+      value: sharedIcon,
+      fallback: defaultIcon,
+      resetLabel: this.t('home_edit_device_default_icon'),
+      onChange: chosen => {
+        saveName();
+        if (update({ icon: chosen })) {
+          sharedIcon = chosen;
+          if (!graphIcon) panelKeyboard.setFallback(chosen ?? defaultIcon);
+        } else deviceKeyboard.setValue(sharedIcon);
+      },
+    });
+    form.append(field, panelKeyboard.element, deviceKeyboard.element);
+    const actions = make('div', 'room-device-inspector-actions');
+    const order = currentRoomShortcuts(room);
+    const pinned = order.includes(entity);
+    const full = !pinned && order.length >= MAX_ROOM_SHORTCUTS;
+    const pin = button('control-button', this.t(pinned ? 'home_edit_unpin_shortcut' : full ? 'home_edit_replace_shortcut' : 'home_edit_pin_shortcut'));
+    pin.onclick = full ? replaceShortcut : () => change(strategy => setRoomShortcuts(strategy, room, pinned
+      ? order.filter(id => id !== entity) : [...order, entity]), 'device:' + entity);
+    const hide = button('control-button', this.t(room.panelHidden?.has(entity) ? 'home_edit_show_in_room' : 'home_edit_hide_in_room'));
+    hide.onclick = () => change(strategy => editRoomDeviceVisibility(strategy, room.id, entity, room.panelHidden?.has(entity)), 'room-add');
+    const close = homeButton('round-action device-inspector-close', this.t('close'), 'mdi:close');
+    close.onclick = () => {
+      saveName();
+      closeEditor();
+    };
+    const favorite = this.createPin(room, device);
+    actions.append(pin, hide);
+    if (favorite) actions.append(favorite);
+    const header = make('div', 'room-device-inspector-header');
+    header.append(heading, close);
+    element.append(header, form, actions);
+    heading.tabIndex = -1;
+    return { element, focus: () => heading.focus({ preventScroll: true }) };
   }
 
   roomOffTargets(room) {
@@ -1716,13 +2537,17 @@ export class BayitDashboard extends HTMLElement {
     if (!canSendDeviceCommands(this._hass) || !entities.length || entities.some(entity => this.pending.has(entity))) return;
     const token = { id: 'turn_off' };
     for (const entity of entities) this.pending.set(entity, token);
-    this.announce(this.t('sending').replace('{name}', name));
+    const notice = this.claimCommandNotice();
+    const action = this.t(entities.length === 1 ? 'room_group_shutdown_one' : 'room_group_shutdown')
+      .replace('{count}', entities.length);
+    const show = status => notice(noticeText(key => this.t(key), { name, action, status,
+      reason: status === 'unconfirmed' ? 'request_timeout' : undefined }));
+    show('sending');
     this.update();
     try {
-      const status = await this.controller.turnOffRoom(entities);
-      this.announce(this.t(status).replace('{name}', name));
+      show(await this.controller.turnOffRoom(entities));
     } catch {
-      this.announce(this.t('send_error'));
+      show('failed');
     } finally {
       for (const entity of entities) if (this.pending.get(entity) === token) this.pending.delete(entity);
       if (this.isConnected) this.update();
@@ -1840,10 +2665,36 @@ export class BayitDashboard extends HTMLElement {
     return { text, label: name + ' · ' + state + ' · ' + text, tone };
   }
 
+  watchConnection() {
+    const connection = this.isConnected ? this._hass?.connection : undefined;
+    if (connection === this.statusConnection) return;
+    for (const event of ['ready', 'disconnected']) {
+      this.statusConnection?.removeEventListener?.(event, this.connectionChanged);
+      connection?.addEventListener?.(event, this.connectionChanged);
+    }
+    this.statusConnection = connection;
+  }
+
+  updateConnectionStatus() {
+    if (!this.config) return;
+    const { homeConnection, panelConnection, confirmConnection, modal, confirm, accept } = this.nodes;
+    const offline = isConfigurationOffline(this._hass);
+    const current = confirm.open ? confirmConnection : modal.open ? panelConnection : homeConnection;
+    for (const notice of [homeConnection, panelConnection, confirmConnection]) {
+      notice.hidden = !offline || notice !== current;
+      setText(notice, notice.hidden ? '' : this.t('connection_lost'));
+    }
+    accept.disabled = offline;
+    this.setup?.syncConnection?.(offline);
+  }
+
   update() {
     if (!this.config) return;
     const n = this.nodes;
+    this.updateConnectionStatus();
+    this.updateHomeEditResume();
     this.updateEmptySetup();
+    this.updateHomeDiscovery();
     const active = new Map();
     const haveStates = !!this._hass?.states;
     const visible = entity => this.entityVisible(entity);
@@ -1933,6 +2784,7 @@ export class BayitDashboard extends HTMLElement {
         const savingPreselection = levelPending && pending.id === 'preselect_heating_level' && !model.levelActivity;
         const updateLabel = !stale && heatingLevel ? this.t(savingPreselection ? 'heating_preselect_saving' : 'heating_level_changing') : '';
         label(shortcut, [model.name, status, updateLabel, actionLabel].filter(Boolean).join(' · '));
+        this.describeShortcut(quickControl, config, model, view.room, stale, powerAction);
         shortcut.dataset.tone = stale ? 'quiet' : feedback ? 'moving' : tone === 'warm' && isHeatDevice(model) ? 'heat' : tone;
         shortcut.dataset.transition = stale ? '' : feedback?.direction || (heatingLevel ? 'heating-level' : '');
         shortcut.toggleAttribute('data-unavailable', this.config.page && haveStates && (stale || !model.available));
@@ -1976,7 +2828,8 @@ export class BayitDashboard extends HTMLElement {
       ? applianceNext : 0);
     this.activeDevices = active;
     const panel = this.panel?.type;
-    if (this.panel?.returnTo) this.nodes.back.hidden = !this.roomReturnAvailable(this.panel.returnTo);
+    if (panel === 'settings' && this.appearanceOffline !== isConfigurationOffline(this._hass)) this.applyPreferences();
+    if (this.panel?.returnTo || this.panel?.finderReturn) this.updatePanelBack();
     if (panel === 'room' || panel === 'device' || panel === 'overview' || contextKeys.includes(panel)) {
       const activeTimer = this.updateDevices();
       countdown ||= activeTimer;
@@ -1985,13 +2838,14 @@ export class BayitDashboard extends HTMLElement {
     this.roomGraphs?.update(this._hass);
     this.boilerView?.update(this._hass);
     if (panel === 'activity') this.paintActivity();
+    if (panel === 'screens') this.panel.shortcutGuide?.refresh();
     if (panel === 'finder' && this.nodes.modal.open) {
       if (!this.finder || this.panel.finderUser !== this._hass?.user?.id) this.paintFinder();
       else this.finder.refresh();
     }
-    for (const { kind, element, badge, entities, needsContent, panel, presenceIds } of this.toolbarViews) {
+    for (const { kind, element, badge, missingContent, panel, presenceIds } of this.toolbarViews) {
       element.hidden = (panel.adminOnly && !this.canEditHome()) ||
-        (needsContent && !entities.length && (kind !== 'energy' || !this._hass?.panels?.energy));
+        (missingContent && (kind !== 'energy' || !this._hass?.panels?.energy));
       if (badge) {
         const count = kind === 'activity' ? active.size
           : presenceIds.filter(entity => this._hass?.states?.[entity]?.state === 'home').length;
@@ -2017,6 +2871,7 @@ export class BayitDashboard extends HTMLElement {
     const n = this.nodes;
     const selected = type === 'device' ? room?.entities.find(item => item.entity === entity) : null;
     if (type === 'device' && !selected) return;
+    this.clearCommandNotice();
     const model = selected ? this.model(selected) : null;
     const boilerControls = selected?.kind === 'boiler' && selected.role !== 'status';
     const standaloneHeater = selected?.kind === 'heater' && !!selected.timed && selected.role !== 'status';
@@ -2028,20 +2883,30 @@ export class BayitDashboard extends HTMLElement {
     const fromLinkedRoom = (type === 'media' || type === 'vacuum') && returnFromRoom && this.panel?.type === 'room' &&
       this.panel.room === returnFromRoom.room && n.modal.open && n.content.contains(source);
     const returnTo = fromRoomDetail ? { room, entity: selected.entity } : fromLinkedRoom ? returnFromRoom : navigation.returnTo;
+    const sameDevice = selected && this.panel?.type === 'device' && room === this.panel.room && selected === this.panel.device;
+    const finderReturn = navigation.finderReturn ?? ((fromRoomDetail || fromLinkedRoom || sameDevice)
+      ? this.panel?.finderReturn : undefined);
+    this.popupSwipe.reset();
     this.popupScroll.stop();
-    const scrollRoute = type === 'room' ? { kind: 'room', room: room.id }
+    const editRoom = type === 'room' && navigation.editRoom === true;
+    const scrollRoute = type === 'room' && !editRoom ? { kind: 'room', room: room.id }
       : boilerControls && this.config.page ? { kind: 'device', room: room.id, entity,
         detail:navigation.detail, scheduleId:navigation.scheduleId } : null;
-    const panel = { type, room, returnTo, roomOrigin: type === 'room' && Boolean(source),
+    const panel = { type, room, device: selected, toolbar, returnTo, finderReturn, roomOrigin: type === 'room' && Boolean(source),
+      toolbarReturn: type === 'setup' ? navigation.toolbarReturn : undefined,
       setupRooms: type === 'setup' && navigation.setupRooms === true,
+      editRoom,
+      editShortcutsFromHome: navigation.roomEditor?.shortcuts === true,
+      editPropertiesFromHome: navigation.roomEditor?.properties === true,
       setupTarget: type === 'setup' ? navigation.setupTarget : undefined,
       finderState: type === 'finder' ? navigation.finderState : undefined,
       scrollHash: popupRouteFragment(scrollRoute), routeHash: navigation.hash ?? this.panel?.routeHash };
     this.dropQueuedScriptStops();
     this.panel = panel;
+    this.releaseFavoriteWatch?.();
     this.disposeFinder();
     this.roomGroupControls = [];
-    n.back.hidden = !this.roomReturnAvailable(returnTo);
+    this.updatePanelBack();
     n.setupFooter.hidden = true;
     n.setupFooter.replaceChildren();
     this.setup = null;
@@ -2057,7 +2922,14 @@ export class BayitDashboard extends HTMLElement {
       source?.querySelector('ha-icon')?.getAttribute('icon');
     const title = selected?.popup_name || model?.name || room?.name || toolbar?.name || toolbar?.label || navigation.setupTitle ||
       this.t(panel.setupTarget?.review ? 'home_edit_review' : type);
+    const settingsGlass = ['settings', 'setup', 'discovery', 'screens'].includes(type);
     n.modal.setAttribute('aria-label', title);
+    n.modal.toggleAttribute('data-settings-glass', settingsGlass);
+    n.modal.removeAttribute('data-room-draft');
+    n.content.removeAttribute('data-edit-room');
+    n.content.removeAttribute('data-display-organizing');
+    n.content.removeAttribute('data-room-properties-only');
+    n.homeEditBar.removeAttribute('data-room-properties-open');
     n.modal.toggleAttribute('data-standalone-heater', standaloneHeater);
     n.modal.toggleAttribute('data-standalone-climate', standaloneClimate);
     n.modalTitle.removeAttribute('tabindex');
@@ -2065,12 +2937,21 @@ export class BayitDashboard extends HTMLElement {
     n.modalHeadingActions.replaceChildren();
     n.modalHeadingActions.hidden = true;
     if (compactDeviceHeading) n.modalTitle.replaceChildren(title);
-    else n.modalTitle.replaceChildren(icon(glyph), title);
-    if (type === 'room') this.buildDevices(room.entities, room);
+    else n.modalTitle.replaceChildren(icon(glyph, settingsGlass), title);
+    if (type === 'room') {
+      if (panel.editRoom) this.paintRoomDraft(room, { editor: navigation.roomEditor });
+      else {
+        this.buildDevices(room.entities, room);
+        this.addRoomEditLauncher(room);
+        this.addFavoritePin(room);
+        this.paintRoomFavorites(room);
+      }
+    }
     if (selected) {
       const titleInDialog = ['light', 'climate'].includes(domainFor(selected)) || ['heater', 'boiler'].includes(selected.kind);
       this.buildDevices([selected], undefined, { titleInDialog, compactDeviceHeading, showRoomPreset: !room.panelHidden?.has(entity) });
       if (boilerControls) this.buildBoilerView(selected, navigation.detail, navigation.scheduleId);
+      if (!compactDeviceHeading) this.addFavoritePin(room, selected);
     }
     if (type === 'overview') {
       if (toolbar?.sections) this.openToolbarPanel('overview', toolbar);
@@ -2078,15 +2959,18 @@ export class BayitDashboard extends HTMLElement {
     }
     if (contextKeys.includes(type)) this.openToolbarPanel(type, toolbar);
     if (type === 'settings') this.paintSettings();
+    if (type === 'screens') this.paintHomeNavigation();
+    if (type === 'discovery') this.paintHomeDiscovery();
     if (type === 'setup') void this.paintSetup();
     if (type === 'finder') this.paintFinder();
     if (type === 'activity') this.paintActivity();
+    if (type !== 'screens') this.syncToolbarEditLauncher();
     const kind = type === 'room' || type === 'device' ? type : 'toolbar';
     const roomPosition = usesRoomPopupPosition(toolbar);
     const alignEnergyReadingsToToolbar = type === 'energy' && toolbar?.popup_position !== 'center' &&
       toolbar?.sections?.some(section => isEnergyReadingCards(type, section));
-    const centeredToolbar = kind === 'toolbar' && !roomPosition && !alignEnergyReadingsToToolbar &&
-      (type === 'settings' || type === 'energy' || !n.toolbarActions.contains(source ?? null));
+    const centeredToolbar = kind === 'toolbar' && !settingsGlass && !roomPosition && !alignEnergyReadingsToToolbar &&
+      (type === 'energy' || !n.toolbarActions.contains(source ?? null));
     this.popupMotion.open(source, {
       kind,
       roomPosition,
@@ -2098,14 +2982,14 @@ export class BayitDashboard extends HTMLElement {
     else n.modalBody.scrollTop = 0;
     if (type === 'settings') this.restoreAppearanceReturn();
     this.update();
-    if (!navigation.hash && this.popupHistory) {
+    if (!navigation.hash && this.popupHistory && !panel.editRoom) {
       const route = type === 'room' ? { kind: type, room: room.id }
         : type === 'device' ? { kind: type, room: room.id, entity, detail:navigation.detail, scheduleId:navigation.scheduleId }
         : toolbar ? { kind: 'panel', panel: toolbar.id || type } : null;
       const hash = popupRouteFragment(route);
       if (hash) {
         this.popupHistory.open(route, { source, replace: navigation.replace,
-          fromRoom: returnTo?.room.id, fromEntity: returnTo?.entity });
+          fromRoom: returnTo?.room.id, fromEntity: returnTo?.entity, finderOrigin: navigation.finderReturn?.href });
         const location = this.ownerDocument.defaultView.location;
         if (location.pathname === this.popupHistoryPath && popupRouteFragment(this.resolvePopup(location.hash)) === hash) {
           panel.routeHash = location.hash;
@@ -2136,10 +3020,35 @@ export class BayitDashboard extends HTMLElement {
       this.entityVisible(target.entity));
   }
 
-  backToRoom() {
+  updatePanelBack() {
+    const toolbar = this.panel?.toolbarReturn?.toolbar;
+    const toRoom = this.roomReturnAvailable(this.panel?.returnTo);
+    this.nodes.back.hidden = !toolbar && !toRoom && !this.finderReturnAvailable();
+    const toolbarCaption = { screens: 'back_to_screens', settings: 'back_to_settings' };
+    const caption = toolbar ? (toolbarCaption[toolbar.kind] ?? 'back_to_toolbar_panel')
+      : !toRoom && this.panel?.finderReturn ? 'back_to_search' : 'back_to_room';
+    label(this.nodes.back, this.t(caption));
+  }
+
+  backFromPanel(activation) {
     const panel = this.panel;
     const { modal } = this.nodes;
-    if (!modal.open || modal.hasAttribute('data-closing') || !this.roomReturnAvailable(panel?.returnTo)) return;
+    if (!modal.open || modal.hasAttribute('data-closing')) return;
+    if (panel.toolbarReturn) {
+      this.setup?.editor?.shadowRoot.activeElement?.blur();
+      const { toolbar, scrollTop, returnTo, finderReturn } = panel.toolbarReturn;
+      this.openPanel(toolbar.kind, this.nodes.back, undefined, undefined, toolbar, undefined,
+        { hash: panel.routeHash ?? '', activation, returnTo, finderReturn });
+      this.nodes.modalBody.scrollTop = scrollTop;
+      this.nodes.content.querySelector(toolbar.kind === 'settings' ? '.setup-entry' : '[data-role=toolbar-edit-index]')
+        ?.focus({ preventScroll: true });
+      this.nodes.modalHeadingActions.querySelector('[data-role=toolbar-panel-edit]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (!this.roomReturnAvailable(panel?.returnTo)) {
+      this.returnToFinder();
+      return;
+    }
     const { room, entity } = panel.returnTo;
     const fallback = () => {
       if (this.panel === panel && modal.open && !modal.hasAttribute('data-closing') && this.roomReturnAvailable(panel.returnTo)) {
@@ -2152,7 +3061,8 @@ export class BayitDashboard extends HTMLElement {
   restoreRoomFromPanel(room, entity, navigation) {
     const source = room && this.roomViews.get(room.id)?.heading;
     if (!source) return;
-    this.openPanel('room', navigation?.browserReturn ? null : source, room, undefined, undefined, undefined, navigation);
+    this.openPanel('room', navigation?.browserReturn ? null : source, room, undefined, undefined, undefined,
+      { ...navigation, finderReturn: this.panel?.finderReturn });
     if (!this.roomReturnAvailable({ room, entity })) return;
     const view = Array.from(this.deviceViews).find(item => item.config.entity === entity);
     const control = view?.more ?? view?.tile;
@@ -2160,12 +3070,15 @@ export class BayitDashboard extends HTMLElement {
   }
 
   dismissPanel(options) {
+    if (!options?.immediate && options?.restoreFocus !== false && this.returnToFinder()) return;
+    this.clearCommandNotice();
+    if (options?.swipeOffset === undefined) this.popupSwipe.reset();
     if (this.panel?.type === 'settings') {
       const view = this.ownerDocument.defaultView;
       const returning = appearanceReturns.get(view);
       if (returning?.storageKey === this.config?.storageKey) forgetAppearanceReturn(view, returning);
     }
-    this.setup?.editor.shadowRoot.activeElement?.blur();
+    this.setup?.editor?.shadowRoot.activeElement?.blur();
     this.popupScroll.stop();
     const routeHash = this.panel?.routeHash;
     if (routeHash) {
@@ -2187,8 +3100,14 @@ export class BayitDashboard extends HTMLElement {
     n.back.hidden = true;
     n.setupFooter.hidden = true;
     n.setupFooter.replaceChildren();
+    n.homeEditBar.removeAttribute('data-room-properties-open');
+    const preview = this.panel?.type === 'setup' && this.homeEditPreviewPending;
+    const editRoom = this.panel?.editRoom && this.panel.room?.id;
+    const { editShortcutsFromHome, editPropertiesFromHome } = this.panel ?? {};
     this.panel = null;
     this.setup = null;
+    this.fitPopupViewport();
+    this.releaseFavoriteWatch?.();
     this.disposeFinder();
     this.roomGroupControls = [];
     this.toolbarPanel?.dispose();
@@ -2199,7 +3118,16 @@ export class BayitDashboard extends HTMLElement {
     this.deviceViews.clear();
     clearInterval(this.ticker);
     this.ticker = 0;
-    this.update();
+    if (preview) {
+      this.homeEditPreviewPending = false;
+      this.refreshHomeDraft({ roomPopup: false });
+    } else this.update();
+    if (editRoom && this.homeEditing) {
+      const view = this.roomViews.get(editRoom);
+      const target = editShortcutsFromHome ? view?.shortcutManage
+        : editPropertiesFromHome ? view?.heading : view?.editActions?.firstElementChild;
+      target?.focus({ preventScroll: true });
+    }
     if (routeHash) this.popupHistory?.close(routeHash);
   }
 
@@ -2219,10 +3147,11 @@ export class BayitDashboard extends HTMLElement {
       const configured = new Set(explicit.flatMap(section => section.entities.map(device => device.entity)));
       const ungrouped = entities.filter(device => shown(device) && !configured.has(device.entity));
       const groups = [...explicit, ...this.defaultRoomSections(ungrouped)];
-      for (const { key, title, columns, tileStatus, entities: members } of groups) {
+      for (const { id, key, title, columns, tileStatus, entities: members } of groups) {
         if (!members.length) continue;
         const group = make('section', 'device-group');
         group.dataset.group = key;
+        if (id) group.dataset.roomSection = id;
         if (columns === 2) group.dataset.columns = '2';
         if (title !== '') group.append(make('h3', 'device-group-title', title ?? this.t(key)));
         const single = members.length === 1 ? members[0] : null;
@@ -2233,7 +3162,7 @@ export class BayitDashboard extends HTMLElement {
         for (const config of members) {
           const temperature = (key === 'room_sensors' || key === 'room_weather') &&
             (config.room_temperature_graph_color || isTemperatureSensor(domainFor(config), this._hass?.states?.[config.entity]?.attributes));
-          if (!temperature) {
+          if (!temperature || this.panel?.editRoom) {
             this.buildDevice(config, group, room, key, { inlineClimate, tileStatus });
             continue;
           }
@@ -2243,9 +3172,11 @@ export class BayitDashboard extends HTMLElement {
           });
           const fallback = content.ownerDocument.createDocumentFragment();
           if (!config.room_temperature_graph_color) this.buildDevice(config, fallback, room, key);
-          group.append(this.roomGraphs.mount(config, fallback.firstElementChild));
+          const chart = this.roomGraphs.mount(config, fallback.firstElementChild);
+          chart.dataset.entity = config.entity;
+          group.append(chart);
         }
-        if (room.groupControls) this.addRoomGroupControls(group, room, key, members);
+        if (room.groupControls && !this.panel?.editRoom) this.addRoomGroupControls(group, room, key, members);
         content.append(group);
       }
     }
@@ -2300,29 +3231,44 @@ export class BayitDashboard extends HTMLElement {
     const selection = this.roomGroupSelection(entry);
     if (selection.candidates.length < 2 || !selection.targets.length) return;
     const requested = new Set(selection.targets.map(device => device.entity));
+    const name = entry.room.name;
+    const action = entry.control.textContent;
     this.confirming = { source: entry.control, acceptGroup: () => {
       if (!active()) return;
       const { targets } = this.roomGroupSelection(entry);
       const remaining = targets.filter(device => requested.has(device.entity));
-      if (!remaining.length) return this.announce(this.t('room_group_no_targets'));
-      return this.executeRoomGroupAction(remaining, entry.action);
+      if (!remaining.length) {
+        const notice = this.claimCommandNotice();
+        return notice(this.t('room_group_result').replace(/\{(name|action|outcomes)\}/g, (_, key) =>
+          ({ name, action, outcomes: this.t('room_group_no_targets') })[key]));
+      }
+      return this.executeRoomGroupAction(remaining, entry.action, name, action);
     } };
-    setText(n.confirmText, this.t('room_group_confirm').replace('{action}', entry.control.textContent)
-      .replace('{room}', entry.room.name).replace('{count}', requested.size));
+    setText(n.confirmText, this.t('room_group_confirm').replace('{action}', () => action)
+      .replace('{room}', () => name).replace('{count}', requested.size));
     n.confirm.showModal();
+    this.updateConnectionStatus();
     n.abort.focus({ preventScroll: true });
   }
 
-  async executeRoomGroupAction(devices, action) {
+  async executeRoomGroupAction(devices, action, name, label) {
     const token = { id: action, coverDirection: action === 'open' ? 'opening' : action === 'close' ? 'closing' : undefined };
     for (const { entity } of devices) this.pending.set(entity, token);
+    const notice = this.claimCommandNotice();
+    notice(noticeText(key => this.t(key), { name, action: label, status: 'sending' }));
     this.update();
     try {
       const results = await Promise.allSettled(devices.map(device =>
         this.controller.execute(device, action, undefined)));
-      const confirmed = results.filter(result => result.status === 'fulfilled' && result.value.status === 'confirmed');
-      if (this.isConnected) this.announce(this.t('room_group_result')
-        .replace('{confirmed}', confirmed.length).replace('{count}', devices.length));
+      const counts = { confirmed: 0, sent: 0, unconfirmed: 0, failed: 0 };
+      for (const result of results) {
+        const status = result.status === 'rejected' ? 'failed' : result.value?.status;
+        counts[Object.hasOwn(counts, status) ? status : 'unconfirmed']++;
+      }
+      const outcomes = Object.entries(counts).flatMap(([status, count]) =>
+        count ? [this.t('room_group_count_' + status).replace('{count}', count)] : []).join(' · ');
+      notice(this.t('room_group_result').replace(/\{(name|action|outcomes)\}/g, (_, key) =>
+        ({ name, action: label, outcomes })[key]));
     } finally {
       for (const { entity } of devices) if (this.pending.get(entity) === token) this.pending.delete(entity);
       if (this.isConnected) this.update();
@@ -2332,8 +3278,7 @@ export class BayitDashboard extends HTMLElement {
   defaultRoomSections(entities) {
     const groups = new Map();
     for (const config of entities) {
-      const key = (config.kind === 'heater' || config.kind === 'boiler') ? 'room_heating'
-        : config.room_device_compact ? 'room_devices' : deviceGroups[domainFor(config)] ?? 'room_devices';
+      const key = defaultRoomSection(config);
       if (!groups.has(key)) groups.set(key, { key, entities: [] });
       groups.get(key).entities.push(config);
     }
@@ -2370,7 +3315,7 @@ export class BayitDashboard extends HTMLElement {
     item.toggleAttribute('data-room-boiler-quick', boilerQuick);
     if (compactDevice) item.dataset.roomCompactDevice = domain;
     const roomIcon = room && config.room_icon;
-    const glyph = icon(roomIcon || config.icon || 'mdi:information-outline');
+    const glyph = icon(roomIcon || config.icon || 'mdi:information-outline', this.panel?.editRoom === true);
     glyph.className = 'device-icon';
     const name = make(tileMode || launchFromHeader ? 'span' : room ? 'h4' : 'h3', 'device-name');
     const state = make('span', 'current');
@@ -2521,7 +3466,7 @@ export class BayitDashboard extends HTMLElement {
           const power = button('round-action room-climate-power', this.t('climate_power'),
             compact ? config.icon || 'mdi:air-conditioner' : 'mdi:power', true);
           power.toggleAttribute('data-compact', compact);
-          glyph.hidden = true;
+          glyph.hidden = !this.panel?.editRoom;
           head.append(power);
           const visible = () => isVisibleEntity(config.entity, this._hass?.states ?? {}, this._hass?.entities, this.config.hiddenEntities);
           power.onclick = () => {
@@ -2932,7 +3877,9 @@ export class BayitDashboard extends HTMLElement {
   }
 
   moreInfo(config, source, { shortcutActive, returnTo } = {}) {
+    if (this.homeEditing) return;
     if (!this.model(config).actions.more_info) return;
+    this.clearCommandNotice();
     this.nativeMoreInfoReturn?.();
     const view = this.ownerDocument.defaultView;
     const event = new view.CustomEvent('hass-more-info', {
@@ -3169,28 +4116,345 @@ export class BayitDashboard extends HTMLElement {
     return countdown;
   }
 
+  preserveToolbarPress(element, panel) {
+    preserveToolbarPopupPress(element, panel.kind, panel.id || panel.kind,
+      () => this.isConnected && !this.nodes.modal.open && !this.homeEditing,
+      () => this.popupHistoryPath === this.ownerDocument.defaultView.location.pathname && isActiveDashboardPage(this));
+  }
+
+  mountScreensButton() {
+    const name = homeNavigationTitle(this.config.locale);
+    const glyph = 'mdi:apps';
+    const screens = homeButton('chrome-button', name, glyph);
+    const usedIds = new Set(this.config.toolbar?.map(item => item.id) ?? []);
+    let id = 'bayit9-screens';
+    for (let index = 2; usedIds.has(id); index++) id = 'bayit9-screens-' + index;
+    this.screensToolbar = { kind: 'screens', id, name, icon: glyph };
+    screens.dataset.role = 'screens';
+    screens.setAttribute('aria-haspopup', 'dialog');
+    screens.onclick = activation => {
+      if (!this.homeEditing) this.openPanel('screens', screens, undefined, undefined, this.screensToolbar, undefined, { activation });
+    };
+    this.preserveToolbarPress(screens, this.screensToolbar);
+    const tail = this.toolbarViews.at(-1);
+    this.nodes.toolbarActions.insertBefore(screens, tail?.kind === 'settings' ? tail.element : null);
+  }
+
+  favoriteScope() {
+    return { ownerDocument: this.ownerDocument, locale: this.config.locale, scope: this.config.storageKey,
+      userId: this._hass?.user?.id };
+  }
+
+  favorites(roomId) {
+    const scope = this.favoriteScope();
+    if (!scope.userId) return [];
+    return getFinderFavorites({ ...scope, inventory: this.finderEntries(), roomId });
+  }
+
+  createPin(room, device) {
+    if (!this.config.page || !room || !this._hass?.user?.id) return null;
+    const scope = this.favoriteScope();
+    const key = { ...scope, roomId: room.id, entityId: device?.entity };
+    const name = device?.room_name || device?.name || device?.entity || room.name;
+    return createFavoriteButton({
+      ...scope, name, pressed: isFinderFavorite(key),
+      onToggle: () => {
+        const current = this.roomViews.get(room.id)?.room;
+        if (this._hass?.user?.id !== scope.userId || !current ||
+            (device && (current.panelHidden?.has(device.entity) || !this.entityVisible(device.entity)))) return undefined;
+        return toggleFinderFavorite(key);
+      },
+    });
+  }
+
+  addFavoritePin(room, device) {
+    const pin = this.createPin(room, device);
+    if (!pin) return;
+    this.nodes.modalHeadingActions.append(pin);
+    this.nodes.modalHeadingActions.hidden = false;
+  }
+
+  watchFavorites(refresh) {
+    this.releaseFavoriteWatch?.();
+    const dispose = watchFinderFavorites(this.favoriteScope(), refresh);
+    this.releaseFavoriteWatch = () => {
+      this.releaseFavoriteWatch = undefined;
+      dispose();
+    };
+  }
+
+  openFavorite(entry, source, activation, finderReturn) {
+    const view = this.roomViews.get(entry.room);
+    if (!view) return;
+    if (!entry.entity) {
+      if (view.heading.closest('[hidden]')) return;
+      this.openPanel('room', view.heading, view.room, undefined, undefined, undefined, { activation, finderReturn });
+      return;
+    }
+    const device = view.room.entities.find(item => item.entity === entry.entity);
+    if (!device || !this.entityVisible(entry.entity) || view.room.panelHidden?.has(entry.entity)) return;
+    const fromRoom = this.panel?.type === 'room' && this.panel.room === view.room;
+    const shortcut = view.shortcut.get(entry.entity)?.el;
+    const visibleShortcut = shortcut?.isConnected && !shortcut.closest('[hidden]') ? shortcut : null;
+    const useNativeDetails = (!fromRoom && visibleShortcut && view.room.shortcutDetailRoutes?.[entry.entity] === 'native') ||
+      (supportsShortcutWithoutDetails(device) && view.room.shortcutNoDetails?.has(entry.entity));
+    if (useNativeDetails) this.moreInfo(device, source);
+    // Search results and favorites name a specific device. Alternate room shortcut
+    // actions apply only when that shortcut is held.
+    else this.openPanel('device', fromRoom ? source : visibleShortcut ?? view.heading, view.room,
+      device.entity, undefined, undefined, { activation, finderReturn });
+  }
+
+  paintHomeNavigation(observe = true) {
+    const { content, modalHeadingActions } = this.nodes;
+    content.className = 'navigation-page';
+    const active = this.shadowRoot.activeElement;
+    const focused = active?.dataset.favoriteRoute;
+    const focusedEdit = content.contains(active) && active?.dataset.role === 'toolbar-edit-index';
+    const favorites = this.favorites();
+    this.panel.visibleFavorites = favorites;
+    content.replaceChildren(createHomeNavigation({
+      ...this.favoriteScope(), screens: this.settingsScreens(), favorites, renderIcon: glyph => icon(glyph, true),
+      onScreen: (item, source, activation) => {
+        if (item.kind === 'link') location.assign(item.path);
+        else this.openPanel(item.kind, source, undefined, undefined, item, undefined, { activation });
+      },
+      onFavorite: (entry, source, activation) => this.openFavorite(entry, source, activation),
+      onFinder: (source, activation, mode) => this.openFinder(source, { activation, state: { mode } }),
+    }));
+    const rooms = [...this.roomViews.values()].filter(view => view.shortcut.size)
+      .map(view => ({ name: view.room.name, controls: [...view.shortcut.values()] }));
+    if (rooms.length) {
+      const guide = createShortcutGuide({ document: this.ownerDocument, translate: key => this.t(key), rooms,
+        icon: glyph => icon(glyph) });
+      this.panel.shortcutGuide = guide;
+      const navigation = content.firstElementChild;
+      navigation.firstElementChild.after(guide.element);
+    }
+    this.syncToolbarEditLauncher();
+    if (focusedEdit) content.querySelector('[data-role=toolbar-edit-index]')?.focus({ preventScroll: true });
+    if (focused) [...content.querySelectorAll('[data-favorite-route]')]
+      .find(node => node.dataset.favoriteRoute === focused)?.focus({ preventScroll: true });
+    if (!observe) return;
+    modalHeadingActions.replaceChildren();
+    if (this.canEditHome()) {
+      const edit = homeButton('round-action', this.t('home_edit_dashboard'), 'mdi:pencil-outline');
+      edit.onclick = () => void this.beginHomeEditing(edit);
+      modalHeadingActions.append(edit);
+    }
+    const settings = this.toolbarViews.find(view => view.kind === 'settings' && !view.element.hidden);
+    if (settings) {
+      const gear = homeButton('round-action navigation-settings', settings.panel.name, settings.panel.icon);
+      gear.setAttribute('aria-haspopup', 'dialog');
+      gear.onclick = activation => this.openPanel('settings', gear, undefined, undefined, settings.panel, undefined, { activation });
+      modalHeadingActions.append(gear);
+    }
+    modalHeadingActions.hidden = !modalHeadingActions.childElementCount;
+    this.watchFavorites(() => this.paintHomeNavigation(false));
+  }
+
+  paintRoomFavorites(room, observe = true) {
+    if (!this.config.page || this.panel?.editRoom) return;
+    const { content, close } = this.nodes;
+    const previous = content.querySelector('.room-favorites');
+    const active = this.shadowRoot.activeElement;
+    const focused = previous?.contains(active) ? active.dataset.favoriteRoute : undefined;
+    previous?.remove();
+    const favorites = this.favorites(room.id);
+    this.panel.visibleFavorites = favorites;
+    const section = createRoomFavorites({
+      ...this.favoriteScope(), favorites, renderIcon: glyph => icon(glyph, true),
+      onFavorite: (entry, source, activation) => this.openFavorite(entry, source, activation),
+    });
+    if (section) content.prepend(section);
+    if (focused) {
+      const target = [...(section?.querySelectorAll('[data-favorite-route]') ?? [])]
+        .find(node => node.dataset.favoriteRoute === focused);
+      (target ?? close).focus({ preventScroll: true });
+    }
+    if (observe) this.watchFavorites(() => this.paintRoomFavorites(room, false));
+  }
+
+  refreshFavoriteAccount() {
+    const { type, room, device } = this.panel;
+    if (type !== 'room' && type !== 'device') return;
+    const { modal, modalHeadingActions } = this.nodes;
+    modalHeadingActions.querySelector('.navigation-favorite-pin')?.remove();
+    if (type === 'room') {
+      modalHeadingActions.querySelector('[data-role=room-edit]')?.remove();
+      this.addRoomEditLauncher(room);
+      this.addFavoritePin(room);
+      this.paintRoomFavorites(room);
+    } else if (!modal.matches('[data-standalone-heater],[data-standalone-climate]')) {
+      this.addFavoritePin(room, device);
+    }
+    modalHeadingActions.hidden = !modalHeadingActions.childElementCount;
+  }
+
+  refreshFavoriteAvailability() {
+    const panel = this.panel;
+    if (!panel?.visibleFavorites?.some(({ entity, available }) => {
+      if (!entity) return false;
+      const state = this._hass?.states?.[entity]?.state;
+      return !this.entityVisible(entity) || (!['unavailable', 'unknown'].includes(state) !== available);
+    })) return;
+    if (panel.type === 'screens') this.paintHomeNavigation(false);
+    if (panel.type === 'room') this.paintRoomFavorites(panel.room, false);
+  }
+
+  discoverySummary(rooms = this.config.rooms) {
+    return homeDiscoverySummary(rooms, this._hass, {
+      unassignedRoomId: this.config.homeDiscovery?.unassignedRoom, visible: entity => this.entityVisible(entity),
+    });
+  }
+
+  updateHomeDiscovery() {
+    const { discoveryEntry, roomScroll, rooms, empty, homeEditBar } = this.nodes;
+    const mode = this.homeEditing ? 'edit' : 'initial';
+    const user = this._hass?.user?.id;
+    const info = this.config.homeDiscovery;
+    const view = this.ownerDocument.defaultView;
+    // The discovery prompt is for a new dashboard, or an administrator actively arranging this home.
+    const initial = mode === 'initial' && info?.fresh && !hasReviewedHomeDiscovery(view, this.config.storageKey, user);
+    const unassignedCount = mode === 'edit' && info?.unassignedRoom ? this.discoverySummary().unassignedCount : 0;
+    discoveryEntry.hidden = !user || !this.canEditHome() || !(initial || unassignedCount);
+    if (discoveryEntry.hidden) return;
+    const caption = homeDiscoveryEntryLabel(this.config.locale, mode, unassignedCount);
+    label(discoveryEntry, caption);
+    if (!discoveryEntry.lastElementChild?.classList.contains('discovery-caption')) discoveryEntry.append(make('span', 'discovery-caption'));
+    setText(discoveryEntry.lastElementChild, caption);
+    const parent = mode === 'edit' ? homeEditBar : this.roomViews.size ? roomScroll : empty;
+    if (discoveryEntry.parentElement !== parent) {
+      if (parent === roomScroll) roomScroll.insertBefore(discoveryEntry, rooms);
+      else parent.append(discoveryEntry);
+    }
+  }
+
+  openHomeDiscovery(source, activation) {
+    if (!this.canEditHome() || source.hidden) return;
+    this.openPanel('discovery', source, undefined, undefined, undefined, undefined,
+      { activation, setupTitle: homeDiscoveryTitle(this.config.locale) });
+  }
+
+  paintHomeDiscovery() {
+    const { content } = this.nodes;
+    const finish = () => {
+      markHomeDiscoveryReviewed(this.ownerDocument.defaultView, this.config.storageKey, this._hass?.user?.id);
+    };
+    content.className = 'discovery-page';
+    content.replaceChildren(createHomeDiscoveryReview({
+      ...this.favoriteScope(), summary: this.discoverySummary(),
+      onEditLayout: this.homeEditing ? undefined : async activation => {
+        if (await this.beginHomeEditing(activation.currentTarget, { activation, guided: true })) finish();
+      },
+      onAssign: (items, roomId, control) => this.assignDiscoveredItems(items, roomId, control, finish),
+      onContinue: () => {
+        finish();
+        this.dismissPanel();
+      },
+    }));
+  }
+
+  async assignDiscoveredItems(items, roomId, control, finish) {
+    const panel = this.panel;
+    const { modal } = this.nodes;
+    if (!items.length || !this.canEditHome() || panel?.type !== 'discovery') return false;
+    const startEditing = !this.homeEditing;
+    if (startEditing && !await this.beginHomeEditing(control, { guided: true, retainPanel: true })) return false;
+    if (this.panel !== panel || !modal.open || modal.hasAttribute('data-closing') || !control.isConnected) return false;
+
+    const { draft } = this.homeSession;
+    const rooms = this.previewHomeRooms(draft);
+    const unassigned = this.discoverySummary(rooms);
+    const eligible = new Map(unassigned.unassignedItems.map(item => [item.key, item.entities]));
+    const room = unassigned.rooms.some(item => item.id === roomId) && rooms.find(item => item.id === roomId);
+    const unchanged = items.every(item => {
+      const current = eligible.get(item.key);
+      return current?.length === item.entities.length && item.entities.every(entity => current.includes(entity));
+    });
+    if (room && unchanged) {
+      const nativeArea = dashboardRoomOptions(draft, this._hass).some(item => item.id === room.id && !item.custom);
+      const entities = items.flatMap(item => item.entities);
+      if (this.applyInlineEdit(strategy => addRoomDevices(strategy, { ...room, nativeArea }, entities))) {
+        finish();
+        this.dismissPanel({ immediate: true, restoreFocus: false });
+        this.nodes.homeEditDone?.parentElement?.focus({ preventScroll: true });
+        this.announce(this.t('home_edit_assignment_staged'));
+        return true;
+      }
+    }
+    if (startEditing) this.setHomeEditing(false, { focus: false });
+    return false;
+  }
+
   settingsScreens(options) {
     return settingsScreenEntries(this.config, options).map(item => ({
       ...item, icon:item.icon ?? toolbarIcons[item.kind], name:item.label || this.t(item.kind),
     }));
   }
 
-  openFinder(source, { activation, keyboard = false, state } = {}) {
+  openFinder(source, { activation, keyboard = false, state, hash } = {}) {
     if (!this.config?.page) return;
     this.openPanel('finder', source, undefined, undefined, undefined, undefined,
-      { activation, setupTitle: finderTitle(this.config.locale), finderState: state });
+      { activation, setupTitle: finderTitle(this.config.locale), finderState: state, hash });
+    const restoreScroll = () => { this.nodes.modalBody.scrollTop = state.scrollTop; };
+    if (state?.scrollTop) restoreScroll();
     if (keyboard) this.finder?.focus();
+    else if (state?.resultFocus) this.finder?.focusResult(state.resultFocus, restoreScroll);
   }
 
-  keepFinderHandoff() {
+  finderSnapshot(source) {
     const view = this.ownerDocument.defaultView;
     const user = this._hass?.user?.id;
     if (!user || !this.finder || this.panel?.finderUser !== user || !this.nodes.modal.open ||
         this.nodes.modal.hasAttribute('data-closing') || view.location.pathname !== this.popupHistoryPath ||
         view.location.hash !== (this.panel.routeHash ?? '')) return;
+    return { scope: this.config.storageKey, user, href: view.location.href, state: {
+      ...this.finder.snapshot(),
+      scrollTop: this.nodes.modalBody.scrollTop,
+      resultFocus: source?.dataset.finderFocus,
+    } };
+  }
+
+  finderReturnAvailable() {
+    const transfer = this.panel?.finderReturn;
+    return Boolean(transfer && this.config?.page && transfer.scope === this.config.storageKey &&
+      transfer.user === this._hass?.user?.id && this.isConnected);
+  }
+
+  returnToFinder({ locationChanged = false } = {}) {
+    const panel = this.panel;
+    const { modal } = this.nodes;
+    const active = () => this.panel === panel && this.finderReturnAvailable() && modal.open && !modal.hasAttribute('data-closing');
+    if (!active()) return false;
+    const { href, state } = panel.finderReturn;
+    const view = this.ownerDocument.defaultView;
+    const show = () => {
+      this.openFinder(null, { state, hash: view.location.hash });
+      return true;
+    };
+    if (view.location.href === href) return show();
+    if (locationChanged) return false;
+    const replace = () => {
+      if (active() && this.popupHistory?.restoreFinderLocation(panel.routeHash, href)) return show();
+      return false;
+    };
+    return this.popupHistory?.backToFinder(href, replace) || replace();
+  }
+
+  keepFinderHandoff() {
+    const view = this.ownerDocument.defaultView;
+    let transfer = this.finderSnapshot();
+    const detail = this.panel?.finderReturn;
+    const { modal } = this.nodes;
+    if (!transfer && detail && detail.user === this._hass?.user?.id && detail.scope === this.config?.storageKey &&
+        modal.open && !modal.hasAttribute('data-closing') && view.location.pathname === this.popupHistoryPath &&
+        view.location.hash === this.panel.routeHash) {
+      transfer = { ...detail, detailHref: view.location.href };
+    }
+    if (!transfer) return;
     const previous = finderHandoffs.get(view);
     view.clearTimeout(previous?.timeout);
-    const transfer = { scope: this.config.storageKey, user, href: view.location.href, state: this.finder.snapshot() };
     transfer.timeout = view.setTimeout(() => {
       if (finderHandoffs.get(view) === transfer) finderHandoffs.delete(view);
     }, 4000);
@@ -3202,10 +4466,15 @@ export class BayitDashboard extends HTMLElement {
     const transfer = finderHandoffs.get(view);
     if (!transfer || !this.config?.page || !this.isConnected || !this._hass?.states ||
         transfer.scope !== this.config.storageKey || transfer.user !== this._hass?.user?.id ||
-        transfer.href !== view.location.href || this.nodes.confirm.open) return;
+        (transfer.detailHref ?? transfer.href) !== view.location.href || this.nodes.confirm.open) return;
+    if (transfer.detailHref && (!this.nodes.modal.open || this.panel?.routeHash !== view.location.hash)) return;
     finderHandoffs.delete(view);
     view.clearTimeout(transfer.timeout);
-    this.openFinder(null, { state: transfer.state, keyboard: transfer.state.focused });
+    if (transfer.detailHref) {
+      const { scope, user, href, state } = transfer;
+      this.panel.finderReturn = { scope, user, href, state };
+      this.updatePanelBack();
+    } else this.openFinder(null, { state: transfer.state, keyboard: transfer.state.focused, hash: view.location.hash });
   }
 
   disposeFinder() {
@@ -3249,21 +4518,9 @@ export class BayitDashboard extends HTMLElement {
       ownerDocument: this.ownerDocument, locale: this.config.locale,
       scope: this.config.storageKey, userId: this.panel.finderUser, state,
       getEntries: () => this.finderEntries(),
-      onRoom: roomId => {
-        const view = this.roomViews.get(roomId);
-        if (view && !view.heading.closest('[hidden]')) this.openPanel('room', view.heading, view.room);
-      },
-      onDevice: (roomId, entityId, source) => {
-        const view = this.roomViews.get(roomId);
-        const device = view?.room.entities.find(item => item.entity === entityId);
-        if (!device || !this.entityVisible(entityId) || view.room.panelHidden?.has(entityId)) return;
-        const shortcut = view.shortcut.get(entityId)?.el;
-        if (shortcut?.isConnected && !shortcut.closest('[hidden]') && !view.room.shortcutNoDetails?.has(entityId)) {
-          this.openShortcutDetails(device, shortcut, view.room);
-        } else if (supportsShortcutWithoutDetails(device) && view.room.shortcutNoDetails?.has(entityId)) {
-          this.moreInfo(device, source);
-        } else this.openDeviceDetails(device, view.heading, view.room);
-      },
+      onRoom: (roomId, source, activation) => this.openFavorite({ room: roomId }, source, activation, this.finderSnapshot(source)),
+      onDevice: (roomId, entityId, source, activation) =>
+        this.openFavorite({ room: roomId, entity: entityId }, source, activation, this.finderSnapshot(source)),
     });
     content.className = 'finder-page';
     content.replaceChildren(this.finder.element);
@@ -3274,17 +4531,25 @@ export class BayitDashboard extends HTMLElement {
     content.className = 'settings';
     content.replaceChildren();
     const deviceAppearance = make('section', 'appearance-preferences');
+    const appearanceRows = make('div', 'settings-list');
     const household = this.canSyncAppearance() || Object.keys(this.config.appearanceHelpers).length;
     deviceAppearance.setAttribute('aria-label', this.t(household ? 'appearance_household' : 'appearance_browser'));
+    deviceAppearance.append(make('h3', 'settings-group-title', this.t('settings_appearance')), appearanceRows);
     this.wallpaperGallery = createWallpaperGallery({ locale: this.config.locale, controller: this.wallpaper,
       selected: this.activeWallpaper || this.config.background, sharedWallpapers: this.config.sharedWallpapers,
       isHouseholdChoice: id => this.sharesAppearance('background', id),
       canChoose: id => this.canChooseAppearance('background', id),
       onSelect: id => this.chooseAppearance('background', id),
       onUpload: file => this.selectWallpaper(personalWallpaperId, { file }) });
-    deviceAppearance.append(this.wallpaperGallery.element);
+    appearanceRows.append(this.wallpaperGallery.element);
     const arrange = make('details', 'appearance-disclosure appearance-layout');
-    const layoutSummary = make('summary', '', this.t('appearance_layout'));
+    const layoutSummary = make('summary');
+    const layoutValue = make('span');
+    const shapeValue = make('span');
+    const layoutPreview = make('span', 'appearance-layout-current');
+    layoutPreview.append(layoutValue, shapeValue);
+    layoutSummary.append(icon('mdi:view-dashboard-outline', true),
+      make('span', 'appearance-layout-label', this.t('appearance_layout')), layoutPreview);
     const arrangement = make('div', 'appearance-layout-options');
     arrange.append(layoutSummary, arrangement);
     for (const key of ['shape','layout']) {
@@ -3325,7 +4590,7 @@ export class BayitDashboard extends HTMLElement {
       this.preferences = {};
       this.persistPreferences();
     };
-    const actions = { element: appearanceActions, panel: this.panel, reset, status };
+    const actions = { element: appearanceActions, panel: this.panel, reset, status, layoutValue, shapeValue };
     this.appearanceActions = actions;
     appearanceActions.append(reset);
     if (this.config.page && this._hass?.user?.is_admin && !this.canSyncAppearance()) {
@@ -3337,27 +4602,51 @@ export class BayitDashboard extends HTMLElement {
       appearanceActions.append(actions.share);
     }
     appearanceActions.append(status);
-    deviceAppearance.append(arrange, appearanceActions);
+    appearanceRows.append(arrange);
+    deviceAppearance.append(appearanceActions);
     content.append(deviceAppearance);
     this.applyPreferences();
 
-    const settingsAction = (name, glyph) => {
-      const control = button('control-button settings-action', '', glyph);
-      const caption = make('span', '', name);
+    const settingsAction = (name, glyph, noteKey) => {
+      const control = button('control-button settings-action');
+      control.append(icon(glyph, true));
+      const caption = make('span', 'settings-caption');
       caption.dir = 'auto';
+      caption.append(make('span', 'settings-label', name));
+      if (noteKey) {
+        const description = make('small', 'settings-description', this.t(noteKey));
+        description.id = noteKey;
+        control.setAttribute('aria-label', name);
+        control.setAttribute('aria-describedby', description.id);
+        caption.append(description);
+      }
       control.append(caption);
       return control;
     };
+    const manage = make('section', 'settings-management');
+    const managementRows = make('div', 'settings-list');
     if (this.canEditHome()) {
-      const edit = settingsAction(this.t('home_edit_dashboard'), 'mdi:pencil-outline');
+      const edit = settingsAction(this.t('home_edit_dashboard'), 'mdi:pencil-outline', 'settings_edit_note');
       edit.classList.add('home-edit-entry');
       edit.onclick = () => void this.beginHomeEditing(edit);
-      content.prepend(edit);
+      managementRows.append(edit);
     }
-    const screens = make('div', 'settings-screens');
+    if (this._hass?.user?.is_admin) {
+      const setup = settingsAction(this.t('setup'), 'mdi:tune-variant', 'settings_setup_note');
+      setup.classList.add('setup-entry');
+      setup.onclick = activation => {
+        const toolbar = this.panel?.toolbar ?? { kind: 'settings', name: this.t('settings'), icon: toolbarIcons.settings };
+        this.openSetup(setup, { activation, toolbarReturn: { toolbar, scrollTop: this.nodes.modalBody.scrollTop } });
+      };
+      managementRows.append(setup);
+    }
+    if (managementRows.childElementCount) {
+      manage.append(make('h3', 'settings-group-title', this.t('settings_manage')), managementRows);
+      content.prepend(manage);
+    }
     if (this.config.page) {
       const title = finderTitle(this.config.locale);
-      const finder = button('round-action finder-entry', title, 'mdi:magnify', true);
+      const finder = homeButton('round-action finder-entry', title, 'mdi:magnify');
       finder.title = title;
       finder.setAttribute('aria-haspopup', 'dialog');
       finder.setAttribute('aria-keyshortcuts', '/');
@@ -3365,17 +4654,6 @@ export class BayitDashboard extends HTMLElement {
       const { modalHeadingActions } = this.nodes;
       modalHeadingActions.replaceChildren(finder);
       modalHeadingActions.hidden = false;
-    }
-    for (const item of this.settingsScreens()) {
-      const route = settingsAction(item.name, item.icon);
-      route.onclick = activation => item.kind === 'link' ? location.assign(item.path)
-        : this.openPanel(item.kind, route, undefined, undefined, item, undefined, { activation });
-      screens.append(route);
-    }
-    if (screens.childElementCount) {
-      const group = make('section', 'settings-shortcuts');
-      group.append(make('h3', 'settings-shortcuts-title', this.t('settings_shortcuts')), screens);
-      content.append(group);
     }
     const system = make('div', 'settings-system');
     if (this.config.page && this.config.fullscreen) {
@@ -3387,13 +4665,45 @@ export class BayitDashboard extends HTMLElement {
       };
       system.append(menu);
     }
-    if (this._hass?.user?.is_admin) {
-      const setup = settingsAction(this.t('setup'), 'mdi:tune-variant');
-      setup.classList.add('setup-entry');
-      setup.onclick = activation => this.openSetup(setup, { activation });
-      system.append(setup);
-    }
     if (system.childElementCount) content.append(system);
+  }
+
+  syncToolbarEditLauncher() {
+    const panel = this.panel;
+    const toolbar = panel?.toolbar;
+    if (!toolbar || toolbar.kind === 'settings') return;
+    const screens = toolbar.kind === 'screens';
+    const { content, modalHeadingActions } = this.nodes;
+    const host = screens ? content.querySelector('.home-navigation') : modalHeadingActions;
+    if (!host) return;
+    const role = screens ? 'toolbar-edit-index' : 'toolbar-panel-edit';
+    const current = host.querySelector('[data-role=' + role + ']');
+    if (!this.canEditHome()) {
+      current?.remove();
+      if (!screens) host.hidden = !host.childElementCount;
+      return;
+    }
+    if (current) return;
+    const control = screens ? button('navigation-tile', this.t('toolbar_manage'), 'mdi:tune-variant')
+      : homeButton('round-action', this.t('toolbar_edit_panel'), 'mdi:pencil-outline');
+    control.dataset.role = role;
+    control.setAttribute('aria-haspopup', 'dialog');
+    control.onclick = activation => {
+      if (this.panel !== panel || !this.canEditHome() || !this.nodes.modal.open ||
+          this.nodes.modal.hasAttribute('data-closing')) return;
+      const { returnTo, finderReturn } = panel;
+      this.openSetup(control, {
+        activation,
+        setupTarget: { toolbar: true, toolbarPanel: screens ? undefined : {
+          id: toolbar.id || toolbar.kind, kind: toolbar.kind, automatic: toolbar.automatic === true,
+        } },
+        setupTitle: screens ? this.t('toolbar_manage') : this.t('toolbar_edit_named')
+          .replace('{name}', () => toolbar.name || toolbar.label || this.t(toolbar.kind)),
+        toolbarReturn: { toolbar, returnTo, finderReturn, scrollTop: this.nodes.modalBody.scrollTop },
+      });
+    };
+    host.append(control);
+    host.hidden = false;
   }
 
   openSetup(source, navigation) {
@@ -3401,11 +4711,42 @@ export class BayitDashboard extends HTMLElement {
     this.openPanel('setup', source, undefined, undefined, undefined, undefined, navigation);
   }
 
+  buildHomeEditReview(session) {
+    const review = make('section', 'home-edit-review');
+    const realRooms = strategy => this.previewHomeRooms(strategy).filter(room => room.id !== this.config.homeDiscovery?.unassignedRoom);
+    const summary = summarizeHomeChanges(realRooms(session.base.strategy), realRooms(session.draft));
+    if (summary.reordered) review.append(make('p', 'home-edit-review-order', this.t('home_edit_review_order')));
+    for (const item of summary.rooms) {
+      const section = make('section', 'home-edit-review-room');
+      section.append(make('h3', '', item.name));
+      const list = make('ul');
+      const change = (condition, label) => { if (condition) list.append(make('li', '', label)); };
+      change(item.created, this.t('home_edit_review_created'));
+      change(item.hidden, this.t('home_edit_review_hidden'));
+      change(item.renamed, this.t('home_edit_review_renamed').replace('{name}', item.renamed));
+      change(item.icon, this.t('home_edit_review_icon'));
+      change(item.temperature, this.t('home_edit_review_temperature'));
+      for (const [key, listItems] of [['added', item.added], ['removed', item.removed],
+        ['names', item.deviceNames], ['device_icons', item.deviceIcons]]) {
+        if (listItems?.length) change(true, this.t('home_edit_review_' + key) + ' · ' + listItems.join(', '));
+      }
+      change(item.devicesReordered, this.t('home_edit_review_devices'));
+      change(item.shortcuts, this.t('home_edit_review_shortcuts'));
+      section.append(list);
+      review.append(section);
+    }
+    review.append(make('p', 'setup-status', this.t('home_edit_review_message')));
+    return review;
+  }
+
   async paintSetup() {
     const page = this.panel;
     const review = page.setupTarget?.review === true;
+    const autoSave = page.setupTarget?.autoSave === true;
     const userId = this._hass?.user?.id;
     const authority = this.setupAuthorityEpoch;
+    const view = this.ownerDocument.defaultView;
+    const drafts = setupDraftStore(view);
     const { content, setupFooter } = this.nodes;
     setupFooter.hidden = true;
     setupFooter.replaceChildren();
@@ -3414,53 +4755,142 @@ export class BayitDashboard extends HTMLElement {
     content.className = 'setup-page';
     content.replaceChildren(status);
     this.setup = null;
+    const owner = () => this.setupAuthorityEpoch === authority &&
+      this._hass?.user?.id === userId && this._hass?.user?.is_admin === true;
+    const active = () => this.panel === page && owner() && !this.nodes.modal.hasAttribute('data-closing');
     try {
       let current = await loadConfiguration(this._hass, location.pathname);
-      const owner = () => this.setupAuthorityEpoch === authority &&
-        this._hass?.user?.id === userId && this._hass?.user?.is_admin === true;
-      const active = () => this.panel === page && owner();
       if (!active()) return;
-      const key = JSON.stringify([userId, current.urlPath]);
-      let restored = setupDrafts.get(key);
-      if (restored?.pendingSave) {
+      const pending = drafts.get(userId, current.urlPath)?.pendingSave;
+      if (pending) {
         // A dismissed editor can be reopened before its save request finishes.
-        await restored.pendingSave.catch(() => {});
+        await pending.catch(() => {});
         if (!active()) return;
         current = await loadConfiguration(this._hass, location.pathname);
         if (!active()) return;
-        restored = setupDrafts.get(key);
       }
-      const session = restored ?? { base: current, draft: current.strategy };
-      const baseline = JSON.stringify(session.base.strategy);
-      let conflict = !rebaseConfigurationDraft(session.base.strategy, session.draft, current.strategy);
+      const restored = drafts.restore(userId, current);
+      const session = restored ?? (this.homeSession?.base.urlPath === current.urlPath ? this.homeSession :
+        { base: current, draft: current.strategy });
       const save = button('control-button', this.t('setup_save'), 'mdi:content-save-outline');
+      const recover = button('control-button', this.t('setup_resolve_conflicts'));
       const discard = button('control-button', this.t('setup_discard'));
+      const compare = button('control-button', this.t('setup_compare_conflicts'));
+      const comparison = make('section', 'setup-conflicts');
+      comparison.id = 'bayit-setup-conflict-list';
+      compare.setAttribute('aria-controls', comparison.id);
+      const focusComparison = () => {
+        const heading = comparison.querySelector('h3');
+        heading?.focus({ preventScroll: true });
+        heading?.scrollIntoView({ block: 'start' });
+      };
+      compare.onclick = focusComparison;
       let editor;
+      let recovering = false;
+      let announceRestoredDraft = restored && this.homeSession !== session;
+      let feedback = '';
+      let renderedOffline;
+      let conflictValues;
+      let comparedDraft;
+      let comparedSaved;
+      const dirty = () => JSON.stringify(session.draft) !== JSON.stringify(session.base.strategy);
       const updateActions = () => {
-        const dirty = JSON.stringify(session.draft) !== baseline;
-        save.disabled = !dirty || conflict || Boolean(session.pendingSave);
-        discard.hidden = !dirty && !conflict;
-        discard.disabled = Boolean(session.pendingSave);
-        if (editor) editor.inert = Boolean(session.pendingSave);
+        const conflicts = configurationDraftConflicts(session.base.strategy, session.draft, current.strategy);
+        const conflict = conflicts.length > 0;
+        const values = JSON.stringify(conflicts);
+        if (conflict && (conflictValues !== values || comparedDraft !== session.draft || comparedSaved !== current.strategy)) {
+          renderSetupConflicts(comparison, {
+            conflicts, draft: session.draft, saved: current.strategy, hass: this._hass,
+            previewRooms: strategy => this.previewHomeRooms(strategy), t: key => this.t(key),
+          });
+          comparedDraft = session.draft;
+          comparedSaved = current.strategy;
+        }
+        conflictValues = values;
+        comparison.hidden = compare.hidden = !conflict;
+        if (!conflict) comparison.replaceChildren();
+        const hasEdits = dirty();
+        const busy = recovering || Boolean(session.pendingSave);
+        const offline = isConfigurationOffline(this._hass);
+        renderedOffline = offline;
+        save.disabled = !hasEdits || conflict || busy || offline;
+        save.hidden = (this.homeEditing && !review) || (autoSave && (!feedback || busy || conflict));
+        recover.hidden = !conflict;
+        recover.disabled = busy || offline;
+        discard.hidden = (!hasEdits && !conflict) || (autoSave && busy);
+        discard.disabled = busy;
+        if (editor) editor.inert = busy;
+        const draftStatus = conflict ? this.t('setup_draft_conflict') : announceRestoredDraft ? this.t('setup_draft_restored') : '';
+        setText(status, offline && (hasEdits || conflict) ? this.t('setup_offline') : feedback || draftStatus);
       };
       if (!review) {
         editor = customElements.get('ll-strategy-dashboard-' + STRATEGY_NAME).getConfigElement();
         editor.classList.add('setup-editor');
         editor.setConfig(structuredClone(session.draft));
         editor.hass = this._hass;
-        this.setup = { editor };
         editor.addEventListener('config-changed', event => {
-          if (!active()) return;
-          session.draft = event.detail.config;
-          if (JSON.stringify(session.draft) !== baseline) setupDrafts.set(key, session);
-          else if (setupDrafts.get(key) === session) setupDrafts.delete(key);
-          this.updateHomeEditCaption();
+          if (!active() || recovering) return;
+          announceRestoredDraft = false;
+          feedback = '';
+          if (this.recordHomeDraft(session, event.detail.config, { repaint: false }) && this.homeSession === session) {
+            this.homeEditPreviewPending = true;
+          }
           updateActions();
         });
       }
+      this.setup = { editor, syncConnection: offline => {
+        if (!active() || renderedOffline === offline) return;
+        if (!offline && feedback === this.t('setup_offline')) feedback = '';
+        updateActions();
+      } };
+      recover.onclick = async () => {
+        if (!active() || recover.disabled || editor?.focusPendingRoom() || editor?.focusPendingProfile()) return;
+        const path = view.location.pathname;
+        const canApply = () => active() && view.location.pathname === path && !this.nodes.modal.hasAttribute('data-closing');
+        recovering = true;
+        feedback = this.t('setup_loading');
+        updateActions();
+        let applied = false;
+        let reviewLatest = false;
+        try {
+          const latest = await loadConfiguration(this._hass, path);
+          if (!canApply()) return;
+          const conflicts = configurationDraftConflicts(session.base.strategy, session.draft, latest.strategy);
+          if (conflicts.length && JSON.stringify(conflicts) !== conflictValues) {
+            current = latest;
+            feedback = this.t('setup_conflict_updated');
+            reviewLatest = true;
+            return;
+          }
+          session.draft = recoverConfigurationDraft(session.base.strategy, session.draft, latest.strategy);
+          current = session.base = latest;
+          session.undo = [];
+          this.rememberHomeDraft(session);
+          if (this.homeSession === session) this.homeEditPreviewPending = true;
+          if (editor) editor.setConfig(structuredClone(session.draft));
+          else content.replaceChildren(comparison, this.buildHomeEditReview(session));
+          feedback = this.t(dirty() ? 'setup_conflicts_resolved' : 'setup_current_restored');
+          applied = true;
+        } catch (error) {
+          feedback = this.configurationErrorText(error);
+        } finally {
+          recovering = false;
+          if (canApply()) {
+            updateActions();
+            if (applied && autoSave && !save.disabled) void save.onclick();
+            else if (applied) (save.hidden || save.disabled ? this.nodes.close : save).focus({ preventScroll: true });
+            else if (reviewLatest) focusComparison();
+          }
+        }
+      };
       discard.onclick = () => {
         if (!active()) return;
-        if (setupDrafts.get(key) === session) setupDrafts.delete(key);
+        drafts.remove(userId, current.urlPath, session);
+        if (this.homeSession === session) {
+          session.draft = session.base.strategy;
+          session.undo = [];
+          this.homeEditPreviewPending = true;
+        }
         this.updateHomeEditCaption();
         if (review) {
           this.dismissPanel({ immediate: true, restoreFocus: false });
@@ -3468,8 +4898,8 @@ export class BayitDashboard extends HTMLElement {
         } else void this.paintSetup();
       };
       save.onclick = async () => {
-        if (!active() || editor?.focusPendingRoom() || editor?.focusPendingProfile()) return;
-        const view = this.ownerDocument.defaultView;
+        if (!active() || save.disabled || isConfigurationOffline(this._hass) ||
+            editor?.focusPendingRoom() || editor?.focusPendingProfile()) return;
         const initialUrl = view.location.href;
         const route = page.routeHash && view.location.hash === page.routeHash ? page.routeHash : null;
         const watch = new view.AbortController();
@@ -3484,15 +4914,19 @@ export class BayitDashboard extends HTMLElement {
         }
         const initialPath = view.location.pathname;
         session.pendingSave = saveConfiguration(this._hass, session.base, session.draft, {
-          mergeDraft: true, shouldSave: () => owner() && view.location.pathname === initialPath,
+          mergeDraft: true, shouldSave: () => owner() && view.location.pathname === initialPath && !isConfigurationOffline(this._hass),
         });
+        feedback = this.t('setup_saving');
         updateActions();
-        status.textContent = this.t('setup_saving');
         let saved = false;
+        let detectedConflict = false;
         try {
           saved = await session.pendingSave;
-          if (!saved) return;
-          if (setupDrafts.get(key) === session) setupDrafts.delete(key);
+          if (!saved) {
+            feedback = isConfigurationOffline(this._hass) ? this.t('setup_save_interrupted') : '';
+            return;
+          }
+          drafts.remove(userId, current.urlPath, session);
           this.updateHomeEditCaption();
           if (route) {
             if (!stayedOnRoute || view.location.href !== initialUrl) return;
@@ -3506,25 +4940,39 @@ export class BayitDashboard extends HTMLElement {
           view.location.reload();
         } catch (error) {
           if (this.panel !== page) return;
-          conflict = error.code === 'setup_conflict';
-          status.textContent = conflict ? this.t('setup_draft_conflict') : this.configurationErrorText(error);
+          if (error.code === 'setup_conflict' && error.currentStrategy) {
+            current = { ...current, strategy: error.currentStrategy };
+            feedback = '';
+            detectedConflict = true;
+          } else feedback = error.code === 'setup_offline' || isConfigurationOffline(this._hass)
+            ? this.t('setup_save_interrupted') : this.configurationErrorText(error);
         } finally {
           watch.abort();
           session.pendingSave = undefined;
-          if (this.panel === page && !saved) updateActions();
+          if (active() && !saved) {
+            updateActions();
+            if (detectedConflict) focusComparison();
+          }
         }
       };
-      status.textContent = conflict ? this.t('setup_draft_conflict') : restored ? this.t('setup_draft_restored') : '';
       updateActions();
-      content.replaceChildren(editor ?? make('p', 'setup-status', this.t('home_edit_review_message')));
-      setupFooter.replaceChildren(status, save, discard);
+      content.replaceChildren(comparison, editor ?? this.buildHomeEditReview(session));
+      setupFooter.replaceChildren(status, save, compare, recover, discard);
       setupFooter.hidden = false;
       const target = page.setupTarget;
-      if (target?.shortcuts) {
+      if (target?.toolbar) editor.openToolbar(target.toolbarPanel);
+      else if (target?.shortcuts) {
         if (!editor.openRoomShortcuts(target.roomId)) editor.openRooms({ roomId: target.roomId });
       } else if (editor && (target || page.setupRooms)) editor.openRooms(target);
+      if (autoSave && !save.disabled) void save.onclick();
     } catch (error) {
-      if (this.panel === page) status.textContent = this.configurationErrorText(error);
+      if (!active()) return;
+      const offline = error.code === 'setup_offline' || isConfigurationOffline(this._hass);
+      status.textContent = offline ? this.t('setup_offline') : this.configurationErrorText(error);
+      if (offline) {
+        this.setup = { syncConnection: offline => { if (!offline && active()) void this.paintSetup(); } };
+        this.setup.syncConnection(isConfigurationOffline(this._hass));
+      }
     }
   }
 
@@ -3796,9 +5244,11 @@ export class BayitDashboard extends HTMLElement {
       (compactRange && !dualLightRange && view.compactLightReading);
     const reportedLightRange = dualLightRange || compactLightReading || (compactRange && view.compactInlineLight);
     const minimumBrightness = compactLightReading && id === 'set_brightness';
-    const range = minimumBrightness ? { ...action, min: 1 } : action;
+    const { percentages } = action;
+    const range = percentages ? { min: 0, max: percentages.length - 1, step: 1 }
+      : minimumBrightness ? { ...action, min: 1 } : action;
     const directRange = view.inlineLight || compactBrightness || compactWhiteTemperature || (compactRange && !dualLightRange);
-    const field = { action: range, id, reportedLightRange, compactLightReading };
+    const field = { action: range, id, reportedLightRange, compactLightReading, percentages };
     if (dualLightRange) field.valid = () => field.observed || field.dirty;
     if (action.options) {
       field.input = make('select');
@@ -3858,7 +5308,7 @@ export class BayitDashboard extends HTMLElement {
     field.apply = apply;
     const touched = () => {
       field.dirty = true;
-      if (field.output) setText(field.output, field.input.value + field.unit);
+      if (field.output) this.paintFieldReading(field);
       field.paintProgress?.(field.input.valueAsNumber);
       if (reportedLightRange) field.input.setAttribute('aria-valuetext', field.input.value + field.unit);
       if (field.valid) apply.disabled = !field.valid(field.input.value) || !this.canRequest(view.config.entity, id) ||
@@ -3871,7 +5321,8 @@ export class BayitDashboard extends HTMLElement {
     if (!directRange) label(apply, id === 'start_timed' ? this.actionLabel(id) : this.t('apply') + ' · ' + title);
     const commit = () => {
       if (dualLightRange && !field.valid()) return;
-      const single = action.color || field.input.localName === 'select' ? field.input.value : field.input.valueAsNumber;
+      const single = action.color || field.input.localName === 'select' ? field.input.value
+        : percentages ? percentages[field.input.valueAsNumber] : field.input.valueAsNumber;
       const value = field.second ? { low: field.input.valueAsNumber, high: field.second.valueAsNumber } : single;
       if ((compactLightReading && !field.dirty) || (minimumBrightness && (!Number.isFinite(value) || value < 1))) return;
       this.requestAction(view.config, id, value, apply);
@@ -3895,6 +5346,13 @@ export class BayitDashboard extends HTMLElement {
     view.fields.push(field);
     this.syncField(field, model);
     return row;
+  }
+
+  paintFieldReading(field) {
+    const value = field.percentages?.[field.input.valueAsNumber] ?? field.input.value;
+    const reading = value + field.unit;
+    setText(field.output, reading);
+    if (field.percentages) field.input.setAttribute('aria-valuetext', reading);
   }
 
   syncField(field, model, force = false) {
@@ -3930,10 +5388,16 @@ export class BayitDashboard extends HTMLElement {
     else if (id === 'set_brightness') input.value = String(brightnessPercent(attrs.brightness) ?? action.min ?? 0);
     else if (action.color) input.value = model.state === 'on' ? lightColorHex(attrs) || '#ffffff' : '#ffffff';
     else if (id === 'volume_set') input.value = String(Math.round((number(attrs.volume_level) ?? 0) * 100));
-    else if (input.localName === 'select') input.value = attrs[stateKeys[id]] ?? input.options[0]?.value ?? '';
+    else if (id === 'set_percentage') {
+      const reported = model.state === 'on' ? number(attrs.percentage) ?? 0 : 0;
+      const reportedSlot = field.percentages?.indexOf(reported);
+      const position = field.percentages && reportedSlot < 0
+        ? Math.round(reported * (field.percentages.length - 1) / 100) : reportedSlot ?? reported;
+      input.value = String(position);
+    } else if (input.localName === 'select') input.value = attrs[stateKeys[id]] ?? input.options[0]?.value ?? '';
     else input.value = String(number(attrs[stateKeys[id]]) ?? action.min ?? 0);
     if (input.localName === 'select' && input.selectedIndex === -1) input.selectedIndex = 0;
-    if (field.output) setText(field.output, input.value + field.unit);
+    if (field.output) this.paintFieldReading(field);
   }
 
   canInterruptTimer(config, pending) {
@@ -3987,25 +5451,25 @@ export class BayitDashboard extends HTMLElement {
       const stop = start.queuedScriptStop;
       if (stop && !this.queuedScriptStopIsCurrent(start.scriptToggle.config, stop)) {
         this.dropQueuedScriptStop(start);
-        if (stop.current()) this.announce(this.t('script_stop_expired'));
+        if (stop.current()) stop.notify(this.commandMessage(this.model(start.scriptToggle.config), 'stop_script', undefined, 'script_expired'));
       }
     }
   }
 
   queueScriptStop(config, revision, current, confirmed) {
     const start = this.pending.get(config.entity);
-    const stop = { revision, current, confirmed, connection:this._hass?.connection };
+    const stop = { revision, current, confirmed, connection:this._hass?.connection, notify:this.claimCommandNotice() };
     stop.disconnected = () => {
       if (start.queuedScriptStop !== stop) return;
       this.dropQueuedScriptStop(start);
-      if (current()) this.announce(this.t('script_stop_expired'));
+      if (current()) stop.notify(this.commandMessage(this.model(config), 'stop_script', undefined, 'script_expired'));
       if (this.isConnected) this.update();
     };
     start.queuedScriptStop = stop;
     stop.connection?.addEventListener?.('disconnected', stop.disconnected);
     if (start.acknowledged) this.dispatchQueuedScriptStop(start);
     else {
-      this.announce(this.t('script_stop_waiting'));
+      stop.notify(this.commandMessage(this.model(config), 'stop_script', undefined, 'script_waiting'));
       this.update();
     }
   }
@@ -4015,11 +5479,12 @@ export class BayitDashboard extends HTMLElement {
     const stop = this.dropQueuedScriptStop(start);
     if (!stop || this.pending.get(config.entity) !== start || !this.queuedScriptStopIsCurrent(config, stop)) return;
     this.pending.delete(config.entity);
-    this.send(config, 'stop_script', stop.revision, { confirmed:stop.confirmed, scriptToggleCurrent:stop.current });
+    this.send(config, 'stop_script', stop.revision, { confirmed:stop.confirmed, scriptToggleCurrent:stop.current, notify:stop.notify });
   }
 
   requestAction(config, id, value, source, { confirmShortcut = false, compactCover = false, compactDevice = false,
     roomPowerTile = false, shortcutCurrent, preserveLightBrightness = false, timerStartViaSlider = false, scriptToggleCurrent } = {}) {
+    if (this.homeEditing) return;
     const queueStop = id === 'stop_script' && this.scriptStopState(config, value, scriptToggleCurrent) === 'ready';
     if (!this.deviceActionVisible(config, id) || (shortcutCurrent && !shortcutCurrent()) ||
         (scriptToggleCurrent && !scriptToggleCurrent()) || (!queueStop && !this.canRequest(config.entity, id, config))) return;
@@ -4040,7 +5505,7 @@ export class BayitDashboard extends HTMLElement {
     const roomBoilerQuickPower = roomPowerTile && config.room_boiler_quick_power === true;
     const model = this.model(config, { roomBoilerQuickPower });
     const action = model.actions[id];
-    if (this.staleScriptAction(id, action, value) || this.staleUsageReset(config, id, action, value) || !action ||
+    if (this.staleScriptAction(model, id, value) || this.staleUsageReset(config, model, id, value) || !action ||
         (compactCover && !allowsCoverRailAction(model, id)) ||
         (compactDevice && !this.canUseRoomCompactCommand(config, model, id))) return;
     if (!action.requiresConfirmation && !confirmShortcut) {
@@ -4054,12 +5519,13 @@ export class BayitDashboard extends HTMLElement {
       : this.t('confirm_action').replace('{name}', model.name).replace('{action}', this.actionLabel(id));
     setText(n.confirmText, (!['stop_script', 'reset_daily_usage'].includes(id) && action.confirmationText) || prompt);
     if (!n.confirm.open) n.confirm.showModal();
+    this.updateConnectionStatus();
     n.abort.focus({ preventScroll: true });
   }
 
   acceptAction() {
     const request = this.confirming;
-    if (!request || !this.nodes.confirm.open) return;
+    if (!request || !this.nodes.confirm.open || !canSendDeviceCommands(this._hass)) return;
     this.nodes.confirm.close();
     if (request.acceptGroup) return request.acceptGroup();
     if (request.shortcutCurrent && !request.shortcutCurrent()) return;
@@ -4077,12 +5543,12 @@ export class BayitDashboard extends HTMLElement {
   }
 
   async send(config, id, value, { confirmed = false, roomBoilerQuickPower = false, shortcutCurrent,
-    preserveLightBrightness = false, timerStartViaSlider = false, scriptToggleCurrent } = {}) {
+    preserveLightBrightness = false, timerStartViaSlider = false, scriptToggleCurrent, notify } = {}) {
     const queueStop = id === 'stop_script' && this.scriptStopState(config, value, scriptToggleCurrent) === 'ready';
     if (!this.deviceActionVisible(config, id) || (shortcutCurrent && !shortcutCurrent()) ||
         (scriptToggleCurrent && !scriptToggleCurrent()) || (!queueStop && !this.canRequest(config.entity, id, config))) return;
     const model = this.model(config, { roomBoilerQuickPower });
-    if (this.staleScriptAction(id, model.actions[id], value) || this.staleUsageReset(config, id, model.actions[id], value) || !model.actions[id]) return;
+    if (this.staleScriptAction(model, id, value) || this.staleUsageReset(config, model, id, value) || !model.actions[id]) return;
     if (queueStop) {
       if (!model.actions[id].requiresConfirmation || confirmed) this.queueScriptStop(config, value, scriptToggleCurrent, confirmed);
       return;
@@ -4115,18 +5581,31 @@ export class BayitDashboard extends HTMLElement {
         }
       }
     }
-    const lightStatusRefresh = id === 'press_button' && Boolean(config.light_status_refresh_for);
+    const lightRefreshTarget = id === 'press_button' ? config.light_status_refresh_for : undefined;
+    const lightRefreshDevice = lightRefreshTarget && (this.panel?.device?.entity === lightRefreshTarget
+      ? this.panel.device
+      : this.panel?.room?.entities.find(device => device.entity === lightRefreshTarget) ?? { entity:lightRefreshTarget });
+    const noticeId = lightRefreshDevice ? 'refresh_light' : id;
+    const name = lightRefreshDevice ? this.model(lightRefreshDevice).name : model.name;
+    notify ??= this.claimCommandNotice();
+    const report = (status, reason) => notify(this.commandMessage(model, noticeId, value, status, { name, reason, roomBoilerQuickPower }));
+    const reportStopExpired = () => {
+      const stop = token.queuedScriptStop;
+      if (!stop?.current()) return false;
+      stop.notify(this.commandMessage(model, 'stop_script', undefined, 'script_expired'));
+      return true;
+    };
     this.heaterLevelFeedback.delete(config.entity);
     this.pending.set(config.entity, token);
     if (category) this.pending.set(category.entity, token);
-    this.announce(this.t(lightStatusRefresh ? 'light_refresh_requesting' : 'sending').replace('{name}', model.name));
+    report('sending');
     this.update();
     let confirmedByHomeAssistant = false;
     try {
       if (!this.deviceActionVisible(config, id) || (shortcutCurrent && !shortcutCurrent()) ||
           (scriptToggleCurrent && !scriptToggleCurrent()) ||
           (interruptedTimer && !this.canInterruptTimer(config, interruptedTimer))) {
-        this.announce(this.t('unavailable'));
+        report('unavailable');
         if (interruptedTimer && this.pending.get(config.entity) === token) {
           this.pending.set(config.entity, interruptedTimer);
           if (this.isConnected) this.update();
@@ -4147,26 +5626,25 @@ export class BayitDashboard extends HTMLElement {
         })
         : await this.controller.execute(config, id, value, options);
       if (this.pending.get(config.entity) !== token) return;
-      const key = ['confirmed','sent','unconfirmed'].includes(result?.status) ? result.status : 'sent';
-      let status = key === 'confirmed' ? ({preselect_heating_level: 'heating_preselect_saved',
-        reset_daily_usage: 'timer_usage_reset'}[id] ?? key) : key;
-      if (lightStatusRefresh) status = key === 'unconfirmed' ? 'light_refresh_unconfirmed' : 'light_refresh_requested';
-      if (token.queuedScriptStop?.current() && key === 'unconfirmed') status = 'script_stop_expired';
+      if (result?.reason === 'superseded' || !['confirmed','sent','unconfirmed'].includes(result?.status)) return;
+      let status = result.status;
       const heaterFeedback = token.heaterFeedback;
       if (heaterFeedback && this.isConnected && ['request_timeout', 'state_timeout'].includes(result?.reason)) {
         const current = this.model(config);
         if (current.available && current.state === 'on' && current.levelChanging && current.level !== value) {
           this.heaterLevelFeedback.set(config.entity, heaterFeedback);
-          status = 'heating_level_changing';
+          status = 'changing';
         }
       }
-      this.announce(this.t(status).replace('{name}', model.name));
+      if (status !== 'unconfirmed' || !reportStopExpired()) report(status, result.reason);
       confirmedByHomeAssistant = result?.status === 'confirmed';
     } catch (error) {
-      if (this.pending.get(config.entity) === token) {
-        const changed = scriptOperations.has(id) && ['stale_script_state', 'action_unavailable'].includes(error?.code);
-        const notice = token.queuedScriptStop?.current() ? 'script_stop_expired' : changed ? 'script_state_changed' : 'send_error';
-        this.announce(this.t(notice));
+      if (this.pending.get(config.entity) === token && !reportStopExpired()) {
+        const code = error?.code;
+        if (scriptOperations.has(id) && ['stale_script_state', 'action_unavailable'].includes(code)) report('script_changed');
+        else if (code === 'stale_usage_reset') report('timer_changed');
+        else if (['action_unavailable', 'service_unavailable'].includes(code)) report('unavailable');
+        else report('failed');
       }
     } finally {
       this.dropQueuedScriptStop(token);
@@ -4226,21 +5704,47 @@ export class BayitDashboard extends HTMLElement {
     return feedback;
   }
 
-  staleUsageReset(config, id, action, revision) {
+  staleUsageReset(config, model, id, revision) {
     if (id !== 'reset_daily_usage' ||
-        (action?.usageRevision === revision && this.canResetTimerUsage(config.timed?.simple_timer_entity))) return false;
-    this.announce(this.t('timer_usage_changed'));
+        (model.actions[id]?.usageRevision === revision && this.canResetTimerUsage(config.timed?.simple_timer_entity))) return false;
+    this.announce(this.commandMessage(model, id, undefined, 'timer_changed'));
     return true;
   }
 
-  staleScriptAction(id, action, revision) {
-    if (!scriptOperations.has(id) || (action && revision === action.scriptRevision)) return false;
-    this.announce(this.t('script_state_changed'));
+  staleScriptAction(model, id, revision) {
+    if (!scriptOperations.has(id) || (model.actions[id] && revision === model.actions[id].scriptRevision)) return false;
+    this.announce(this.commandMessage(model, id, undefined, 'script_changed'));
     return true;
   }
 
-  announce(message) {
-    if (!this.isConnected) return;
+  commandMessage(model, id, value, status, { name = model.name, reason, roomBoilerQuickPower } = {}) {
+    const t = key => this.t(key);
+    return commandNotice(t, { name: name || model.entity, id, value, model, status, reason, roomBoilerQuickPower,
+      temperatureUnit: this._hass?.config?.unit_system?.temperature,
+      optionLabel: (action, option, options) => climateOptionLabel(action, option, options, t) });
+  }
+
+  claimCommandNotice() {
+    const ticket = {};
+    const { modal } = this.nodes;
+    const origin = modal.open ? this.panel : null;
+    this.commandNoticeTicket = ticket;
+    return message => {
+      if ((modal.open ? this.panel : null) === origin && !modal.hasAttribute('data-closing')) this.announce(message, ticket);
+    };
+  }
+
+  clearCommandNotice() {
+    if (!this.commandNoticeTicket) return;
+    this.commandNoticeTicket = undefined;
+    clearTimeout(this.noticeTimer);
+    setText(this.nodes.pageNotice, '');
+    setText(this.nodes.modalNotice, '');
+  }
+
+  announce(message, ticket) {
+    if (!this.isConnected || (ticket && this.commandNoticeTicket !== ticket)) return;
+    this.commandNoticeTicket = ticket;
     clearTimeout(this.noticeTimer);
     const n = this.nodes;
     setText(n.pageNotice, '');

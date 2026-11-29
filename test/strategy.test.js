@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  CUSTOM_ROOM_PREFIX, dashboardRoomMemberships, dashboardRoomOptions, discoverOverviewEntities, discoverRooms, generateDashboard,
-  normalizeOverviewDiscovery, normalizeProfile, normalizeRoomVacuumSummary, normalizeShortcutDetailRoutes, popupAliasDestinations, roomPanelOptions, roomVacuumSummary,
-  selectableRoomEntities, shortcutDetailPanels, suggestedDashboard,
+  availableAutomaticToolbarKinds, CUSTOM_ROOM_PREFIX, dashboardRoomMemberships, dashboardRoomOptions,
+  discoverOverviewEntities, discoverRooms, generateDashboard, normalizeOverviewDiscovery, normalizeProfile,
+  normalizeRoomVacuumSummary, normalizeShortcutDetailRoutes, popupAliasDestinations, roomPanelOptions, roomVacuumSummary,
+  selectableRoomEntities, settingsScreenEntries, shortcutDetailPanels, suggestedDashboard, toolbarOverrideEntry,
 } from '../src/strategy-model.js';
 import { getDeviceModel } from '../src/device-control.mjs';
 import { normalizeSharedWallpapers, normalizeSharedWallpaperPath } from '../src/shared-wallpapers.js';
@@ -1347,6 +1348,77 @@ test('lists the mirrored canonical Overview once and rejects collisions with unr
   assert.equal(links([overview, gear]).length, 1);
   assert.equal(links([overview, gear])[0].name, overview.label);
   assert.equal(links([{ id:'overview', kind:'activity' }, gear]).length, 0);
+});
+
+test('projects automatic panel overrides with immutable canonical identities and normal visibility rules', () => {
+  const hass = home();
+  const discover = { domain:'light', exclude_entities:[], exclude_id_contains:[] };
+  const label = 'Power at home';
+  const hidden = 'light.demo_lamp';
+  const config = {
+    hidden_entities:[hidden],
+    toolbar_overrides:{
+      overview:{
+        kind:'link', id:'wrong', placement:'settings', path:'/somewhere', label:' ' + label + ' ',
+        icon:'mdi:chart-line', panel_icon:'mdi:chart-box-outline',
+        sections:[{ kind:'status', entities:[hidden], discover }],
+      },
+      presence:{ presence_dynamic_icon:false },
+      weather:{ label:'Only a label' },
+      sensors:[],
+      link:{ label:'Not an automatic panel' },
+      screens:{ label:'Not configurable' },
+      devices:{ label:'Not automatic' },
+    },
+  };
+  const card = generateDashboard(config, hass).views[0].cards[0];
+  assert.equal(card.toolbar, undefined);
+  assert.deepEqual(Object.keys(card.toolbar_overrides).sort(), ['overview', 'presence', 'weather']);
+  assert.deepEqual(card.toolbar_overrides.overview, {
+    id:'overview', kind:'overview', label, icon:'mdi:chart-line', panel_icon:'mdi:chart-box-outline',
+    sections:[{ id:'section-1', kind:'status', filter:'active', discover, entities:[] }],
+  });
+  assert.deepEqual(card.toolbar_overrides.presence, { id:'presence', kind:'presence', presence_dynamic_icon:false });
+  assert.deepEqual(card.hidden_entities, [hidden]);
+  assert.equal(config.toolbar_overrides.overview.kind, 'link');
+  assert.equal(toolbarOverrideEntry(config, 'overview').placement, undefined);
+  assert.equal(toolbarOverrideEntry(config, 'overview').path, undefined);
+  assert.equal(toolbarOverrideEntry(config, 'link'), undefined);
+  assert.ok(availableAutomaticToolbarKinds(card, hass).includes('overview'), 'Authored sections can populate a discovered panel');
+  assert.ok(!availableAutomaticToolbarKinds(card, hass).includes('weather'), 'A title alone does not enable an empty automatic panel');
+
+  const route = popupAliasDestinations(config, hass).find(item => item.fragment === '#panel/overview');
+  assert.equal(route?.name, label);
+  assert.equal(route?.panelKind, 'overview');
+});
+
+test('keeps fallback screen overrides contextual and gives explicit toolbar entries and mirrored Overview precedence', () => {
+  const hass = home();
+  const base = {
+    overview_entities:['light.demo_lamp'],
+    toolbar_overrides:{ overview:{ label:'Automatic overview' }, calendar:{ label:'Family agenda', entities:[] } },
+  };
+  const model = config => generateDashboard(config, hass).views[0].cards[0];
+  const entries = config => settingsScreenEntries(model(config));
+  const gear = { id:'settings', kind:'settings' };
+  const overview = { id:'overview', kind:'overview', label:'Custom overview' };
+  const calendar = { id:'custom-agenda', kind:'calendar', placement:'settings', label:'Custom agenda' };
+
+  const fallback = { id:'calendar', kind:'calendar', label:'Family agenda', entities:[], automatic:true };
+  assert.deepEqual(entries(base).find(item => item.kind === 'calendar'), fallback);
+  assert.deepEqual(entries({ ...base, toolbar:[gear, overview] }).find(item => item.kind === 'calendar'), fallback);
+  const mirrored = entries({ ...base, toolbar:[gear, overview] }).find(item => item.kind === 'overview');
+  assert.equal(mirrored.label, overview.label);
+  assert.equal(mirrored.automatic, undefined);
+  assert.ok(!settingsScreenEntries(model({ ...base, toolbar:[gear, overview] }), { includeMirroredOverview:false })
+    .some(item => item.kind === 'overview'));
+  assert.deepEqual(entries({ ...base, toolbar:[gear, calendar] }), [calendar]);
+
+  const automatic = entries(base).find(item => item.kind === 'overview');
+  assert.equal(automatic.id, 'overview');
+  assert.equal(automatic.label, 'Automatic overview');
+  assert.equal(automatic.automatic, true);
+  assert.equal(popupAliasDestinations(base, hass).filter(item => item.fragment === '#panel/overview').length, 1);
 });
 
 test('supports additional dashboard-only rooms in the room order and retains empty rooms', () => {

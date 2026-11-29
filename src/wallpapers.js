@@ -238,7 +238,7 @@ function setInk(node, dark) {
 }
 
 export function createWallpaperController(shell, {
-  storageKey = 'default', fallbackStorageKeys = [], sharedWallpapers = [],
+  storageKey = 'default', fallbackStorageKeys = [], sharedWallpapers = [], onWallpaper,
 } = {}) {
   const document = shell.ownerDocument;
   const view = document.defaultView;
@@ -253,6 +253,7 @@ export function createWallpaperController(shell, {
   let frame = 0;
   let disposed = false;
   const themedNodes = new Set();
+  const notice = shell.querySelector('[data-role=page-notice]');
   let gradientRaster;
 
   function refresh() {
@@ -281,6 +282,12 @@ export function createWallpaperController(shell, {
       return;
     }
     if (output.raster) setInk(shell, darkInkOn(raster, box, box));
+    if (notice?.textContent) {
+      const text = document.createRange();
+      text.selectNodeContents(notice);
+      setInk(notice, darkInkOn(raster, text.getBoundingClientRect(), box));
+      themedNodes.add(notice);
+    }
     const scroller = shell.querySelector('.room-scroll')?.getBoundingClientRect();
     const targets = output.raster ? '.toolbar .chrome-button:not([hidden]), .room' : '.room';
     for (const node of shell.querySelectorAll(targets)) {
@@ -320,6 +327,7 @@ export function createWallpaperController(shell, {
     Object.assign(output, { id, url, raster, shared });
     clearRegionalInk();
     shell.style.setProperty('--bayit-wallpaper', background);
+    onWallpaper?.(background);
     shell.dataset.background = id;
     setInk(shell, darkInk);
     refresh();
@@ -496,9 +504,10 @@ export function createWallpaperController(shell, {
   }
 
   const resize = typeof view.ResizeObserver === 'function' ? new view.ResizeObserver(scheduleRefresh) : null;
-  const dialogs = new view.MutationObserver(() => output.raster ? scheduleRefresh() : refresh());
+  const themeChanges = new view.MutationObserver(() => output.raster ? scheduleRefresh() : refresh());
   resize?.observe(shell);
-  for (const dialog of shell.querySelectorAll('.modal')) dialogs.observe(dialog, { attributes: true, attributeFilter: ['open'] });
+  if (notice) themeChanges.observe(notice, { childList: true });
+  for (const dialog of shell.querySelectorAll('.modal')) themeChanges.observe(dialog, { attributes: true, attributeFilter: ['open'] });
   shell.addEventListener('scroll', scheduleRefresh, { capture: true, passive: true });
   view.addEventListener('focus', scheduleRevisionCheck);
   view.addEventListener('pageshow', scheduleRevisionCheck);
@@ -512,7 +521,7 @@ export function createWallpaperController(shell, {
       cancelRevisionCheck();
       view.cancelAnimationFrame(frame);
       resize?.disconnect();
-      dialogs.disconnect();
+      themeChanges.disconnect();
       shell.removeEventListener('scroll', scheduleRefresh, true);
       view.removeEventListener('focus', scheduleRevisionCheck);
       view.removeEventListener('pageshow', scheduleRevisionCheck);
@@ -778,7 +787,16 @@ export function createWallpaperGallery({ locale, controller, selected, onSelect,
           render(group, expanded ? orderSelection : selected);
           const nextFocus = expanded ? [...content.children].find(item => item.dataset.wallpaperChoice === firstUnseen)
             : content.querySelector('.wallpaper-more');
-          nextFocus?.focus({ preventScroll: true });
+          if (!nextFocus) return;
+          nextFocus.focus({ preventScroll: true });
+          const viewport = nextFocus.closest('.modal-body');
+          if (!viewport?.offsetHeight) return;
+          const visible = viewport.getBoundingClientRect();
+          const target = nextFocus.getBoundingClientRect();
+          const scale = visible.height / viewport.offsetHeight;
+          const above = target.top - visible.top;
+          const below = target.bottom - visible.bottom;
+          if (scale > 0) viewport.scrollTop += (above < 0 ? above : Math.max(0, below)) / scale;
         };
         content.append(more);
       }
@@ -798,6 +816,15 @@ export function createWallpaperGallery({ locale, controller, selected, onSelect,
     categories.append(item);
     categoryButtons.set(group, item);
   }
+  categories.addEventListener('focusin', event => {
+    if (event.target.parentElement !== categories) return;
+    // Reveal the chip within its horizontal rail without moving the containing popup.
+    const { left, right } = event.target.getBoundingClientRect();
+    const visibleLeft = categories.getBoundingClientRect().left + categories.clientLeft;
+    const visibleRight = visibleLeft + categories.clientWidth;
+    if (left < visibleLeft) categories.scrollLeft += left - visibleLeft;
+    else if (right > visibleRight) categories.scrollLeft += right - visibleRight;
+  });
   element.addEventListener('toggle', () => {
     if (element.open && !content.firstElementChild) render(category);
     if (!element.open) {
@@ -847,7 +874,7 @@ export function createWallpaperGallery({ locale, controller, selected, onSelect,
 
 export const wallpaperStyles = `
   .shell[data-background] { background: var(--bayit-wallpaper,var(--wallpaper)); }
-  :is(.shell,.room,.chrome-button,.modal)[data-wallpaper-ink=dark] {
+  :is(.shell,.room,.chrome-button,.modal,.notice)[data-wallpaper-ink=dark] {
     --ink: #101217;
     --secondary: #1b2129;
     --quiet-icon: #20242b;
@@ -860,7 +887,7 @@ export const wallpaperStyles = `
     color: var(--ink);
     color-scheme: light;
   }
-  :is(.room,.chrome-button,.modal)[data-wallpaper-ink=light] {
+  :is(.room,.chrome-button,.modal,.notice)[data-wallpaper-ink=light] {
     --ink: #fff;
     --secondary: rgba(255,255,255,.84);
     --quiet-icon: rgba(255,255,255,.87);

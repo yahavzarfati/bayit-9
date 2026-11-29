@@ -95,6 +95,14 @@ tracker.updateRegistry = (entity, metadata) => {
   hass.entities = { ...hass.entities, [entity]:metadata };
   card.hass = { ...hass };
 };
+tracker.setConnected = connected => {
+  hass.connected = connected;
+  card.hass = { ...hass };
+};
+tracker.setAdministrator = is_admin => {
+  hass.user = { ...hass.user, is_admin };
+  card.hass = { ...hass };
+};
 tracker.refresh = async (replace = false) => {
   const strategy = (await read()).strategy;
   if (linked) {
@@ -175,6 +183,44 @@ const current = (page, key) => page.locator('.shell').getAttribute('data-' + key
 const after = (page, key, value) => page.locator('.shell[data-' + key + '="' + value + '"]').waitFor();
 const saves = page => page.evaluate(() => tracker.saves.length);
 
+async function assertAppearanceOfflineAndAccountChange(browser, prefix) {
+  const page = await browser.newPage({viewport:{width:320,height:844}, hasTouch:true, reducedMotion:'reduce'});
+  try {
+    for (const linked of [false,true]) {
+      await page.goto(home + prefix + (linked ? '-offline-linked&helpers&member' : '-offline-household'));
+      const settings = await openSettings(page);
+      await openLayout(settings);
+      const round = pressed(settings,'shape','circle');
+      assert.equal(await round.getAttribute('aria-disabled'),'false');
+      await page.evaluate(() => tracker.setConnected(false));
+      await settings.locator('[data-role=panel-connection]').waitFor();
+      assert.equal(await round.getAttribute('aria-disabled'),'true','Shared appearance cannot be changed offline');
+      await round.evaluate(button => button.click());
+      assert.deepEqual(await page.evaluate(() => tracker.attempts),[]);
+      if (linked) {
+        await pressed(settings,'shape','square').tap();
+        await after(page,'shape','square');
+      }
+      await page.evaluate(() => tracker.setConnected(true));
+      await settings.locator('[data-role=panel-connection]').waitFor({state:'hidden'});
+      assert.equal(await round.getAttribute('aria-disabled'),'false');
+      assert.deepEqual(await page.evaluate(() => tracker.attempts),[],'Reconnecting must not replay offline appearance actions');
+
+      if (!linked) {
+        assert.equal(await settings.getByRole('button',{name:'Edit dashboard',exact:true}).isVisible(),true);
+        await page.evaluate(() => tracker.setAdministrator(false));
+        await settings.waitFor({state:'hidden'});
+        const memberSettings = await openSettings(page);
+        assert.equal(await memberSettings.getByRole('button',{name:'Edit dashboard',exact:true}).count(),0);
+        await openLayout(memberSettings);
+        await pressed(memberSettings,'shape','square').tap();
+        await after(page,'shape','square');
+        assert.deepEqual(await page.evaluate(() => tracker.attempts),[]);
+      }
+    }
+  } finally { await page.close(); }
+}
+
 async function assertRemountedAppearanceOverrides(browser, prefix) {
   for (const [locale, words] of [
     ['en', { appearance:'Appearance', setup:'Customize home', enable:'Save admin appearance choices for the household immediately',
@@ -220,7 +266,7 @@ async function assertRemountedAppearanceOverrides(browser, prefix) {
 
         await settings.getByRole('button', { name:words.setup, exact:true }).press('Enter');
         const setup = page.getByRole('dialog', { name:words.setup, exact:true });
-        await setup.getByText(words.appearance, { exact:true }).press('Enter');
+        await setup.getByText(locale === 'he' ? 'הגדרות מראה משותפות' : 'Shared appearance settings', { exact:true }).press('Enter');
         await setup.getByLabel(words.enable, { exact:true }).check();
         await Promise.all([page.waitForEvent('load'), setup.getByRole('button', { name:words.save, exact:true }).press('Enter')]);
         await open();
@@ -578,9 +624,10 @@ try {
 
       await settings.getByRole('button',{name:'Customize home',exact:true}).click();
       const setup = admin.getByRole('dialog',{name:'Customize home',exact:true});
-      await setup.getByText('Appearance',{exact:true}).click();
+      await setup.getByText('Shared appearance settings',{exact:true}).click();
       const sync = setup.getByLabel('Save admin appearance choices for the household immediately',{exact:true});
       assert.equal(await sync.isChecked(),true);
+      await setup.getByText('General',{exact:true}).click();
       const title = setup.getByLabel('Dashboard title',{exact:true});
       await title.fill('Unsaved draft');
       await title.press('Tab');
@@ -610,6 +657,8 @@ try {
       assert.equal(await settings.getByRole('button',{name:'Save as household defaults',exact:true}).count(),1);
       assert.deepEqual(errors,[]);
       console.log(name + ': opt-in household appearance, selected-key writes, failures, draft guard and personal overrides');
+      await assertAppearanceOfflineAndAccountChange(browser, fixtureId);
+      console.log(name + ': offline shared appearance is paused and local choices remain available');
       await assertLinkedAppearance(browser, fixtureId);
       console.log(name + ': linked member and admin appearance, localized controls, registry guard and local-only overrides');
       await assertCompactHouseholdWallpaper(browser, fixtureId + '-compact-wallpaper');

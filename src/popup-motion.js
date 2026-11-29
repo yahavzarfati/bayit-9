@@ -426,7 +426,9 @@ export function createPopupMotion({ dialog, clip, toolbar }) {
     const sourceRect = context.source.getBoundingClientRect();
     const panelRect = dialog.getBoundingClientRect();
     setOrigin(sourceRect, panelRect);
-    liftSource(context, sourceRect, panelRect, 0);
+    const wasTyping = context.editorTyping;
+    context.editorTyping = dialog.hasAttribute('data-editor-typing');
+    if (!wasTyping && !context.editorTyping) liftSource(context, sourceRect, panelRect, 0);
   }
 
   function setDialogPosition(kind, roomPosition, centeredToolbar) {
@@ -498,10 +500,11 @@ export function createPopupMotion({ dialog, clip, toolbar }) {
     if (current === context) resetContext(context, context?.restoreFocus !== false);
   }
 
-  function dismiss({ immediate = false, restoreFocus = true } = {}) {
+  function dismiss({ immediate = false, restoreFocus = true, swipeOffset } = {}) {
     if (!dialog.open) return;
     const context = current;
-    if (!context?.source || context.suspended || immediate || media.matches) {
+    const swiped = swipeOffset !== undefined;
+    if (!context || (!swiped && !context.source) || context.suspended || immediate || media.matches) {
       if (context) context.restoreFocus = restoreFocus;
       finishDismissal(context);
       return;
@@ -509,14 +512,18 @@ export function createPopupMotion({ dialog, clip, toolbar }) {
     if (context.closing) return;
     const styles = view.getComputedStyle(dialog);
     const from = { transform: styles.transform, opacity: styles.opacity };
+    if (swiped) from.translate = styles.translate;
+    const destination = swiped ? { transform: from.transform, translate: '0 ' + (swipeOffset + 72) + 'px', opacity: 0 }
+      : { transform: 'scale(.35)', opacity: 0 };
+    const duration = swiped ? 150 : CLOSE_MS;
     stopAnimation(context);
     context.closing = true;
     context.restoreFocus = restoreFocus;
     dialog.dataset.closing = '';
     if (isConnected(clip) && !context.externalScroll && context.originalScroll !== undefined) {
-      scrollByAnimation(context, context.originalScroll, CLOSE_MS);
+      scrollByAnimation(context, context.originalScroll, duration);
     }
-    runAnimation(context, from, { transform: 'scale(.35)', opacity: 0 }, { duration: CLOSE_MS }, () => finishDismissal(context));
+    runAnimation(context, from, destination, { duration }, () => finishDismissal(context));
   }
 
   function reset() {

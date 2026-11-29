@@ -68,12 +68,17 @@ const hass = {
     return Promise.resolve(data);
   },
 };
-window.loadCardHelpers = async () => ({
-  createCardElement(config) {
-    tracker.native.push(config);
-    return Object.assign(document.createElement('div'), { textContent:'Native history fixture' });
-  },
-});
+const pendingNativeHelpers = options.has('hold-native-helpers')
+  ? new Promise(resolve => { tracker.releaseNativeHelpers = resolve; }) : null;
+window.loadCardHelpers = async () => {
+  if (pendingNativeHelpers) await pendingNativeHelpers;
+  return {
+    createCardElement(config) {
+      tracker.native.push(config);
+      return Object.assign(document.createElement('div'), { textContent:'Native history fixture' });
+    },
+  };
+};
 const Strategy = customElements.get('ll-strategy-dashboard-bayit-9');
 const config = { type:'custom:bayit-9', locale:hass.locale.language, toolbar:[
   { id:'chart-fixture', kind:'sensors', label:'Fixture Sensors', sections:[
@@ -159,7 +164,7 @@ async function assertSensorReadingCards(browser) {
     const cards = modal.locator('.toolbar-sensor-chart');
     const reading = index => cards.nth(index).locator('.room-temperature-value');
     try {
-      await page.goto(home+'?readings&locale='+locale+hash);
+      await page.goto(home+'?readings&hold-native-helpers&locale='+locale+hash);
       await modal.locator('.room-temperature-line').first().waitFor();
       assert.equal(await cards.count(),3);
       assert.equal(await reading(0).textContent(),'22.5');
@@ -179,6 +184,9 @@ async function assertSensorReadingCards(browser) {
       const requests = await page.evaluate(() => tracker.requests);
       assert.deepEqual(requests.map(request => request.entity_ids), [[inside],['sensor.fixture_progress'],['sensor.fixture_precise']]);
       assert.equal(Date.parse(requests[1].end_time) - Date.parse(requests[1].start_time),168.5 * 3600000);
+      assert.deepEqual(await page.evaluate(() => tracker.native), []);
+      await page.evaluate(() => tracker.releaseNativeHelpers());
+      await modal.getByText('Native history fixture', { exact:true }).waitFor();
       assert.deepEqual(await page.evaluate(() => tracker.native.map(card => card.entity)),[outside]);
 
       await cards.nth(2).press('Enter');

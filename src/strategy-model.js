@@ -11,6 +11,7 @@ import { normalizeLightEffectCategorySource, normalizeLightEffectLights, normali
 import { normalizePopupAliasCloseRoutes, normalizePopupAliases, popupRouteFragment } from './popup-routes.js';
 import { canCreateBoilerSchedule, canEditBoilerSchedule, canOpenBoilerSchedule, isBoilerScheduleProfile } from './boiler-schedule.js';
 import { calendarAccent, normalizeCalendarAgenda, supportsDailyForecast } from './calendar-agenda.js';
+import { isFreshHomeStrategy } from './home-discovery.js';
 
 export const CARD_TYPE = 'custom:bayit-dashboard';
 export const STRATEGY_NAME = 'bayit-9';
@@ -33,6 +34,10 @@ const SECTION_KINDS = new Set(['lights', 'covers', 'climate', 'heating', 'sensor
   'devices', 'garage', 'weather', 'security', 'media', 'vacuum', 'laundry']);
 export const TOOLBAR_KINDS = new Set(['automations', 'activity', 'security', 'presence', 'weather', 'energy',
   'settings', 'overview', 'sensors', 'media', 'vacuum', 'calendar', 'devices', 'link']);
+const automaticExtras = ['overview', 'sensors', 'calendar', 'media', 'vacuum'];
+export const TOOLBAR_OVERRIDE_KINDS = new Set([
+  'automations', 'activity', 'security', 'presence', 'weather', 'energy', 'settings', ...automaticExtras,
+]);
 export const TOOLBAR_SECTION_KINDS = new Set(['actions', 'locks', 'covers', 'status', 'devices',
   'people', 'forecast', 'sun', 'readings', 'electricity', 'water', 'media', 'vacuum', 'series']);
 export const TOOLBAR_ROLES = new Set(['action', 'lock', 'cover', 'status', 'device', 'light_tile', 'forecast', 'sun', 'graph', 'person', 'now_playing']);
@@ -541,9 +546,13 @@ function entityDisplayName(state, registry, profile) {
   return profile?.name ?? state?.attributes?.friendly_name ?? registry?.name ?? registry?.en;
 }
 
+export function entityPresentationIcon(state, registry) {
+  return registry?.icon ?? registry?.ic ?? state?.attributes?.icon;
+}
+
 function presentEntity(entity, state, registry, profile) {
   const name = entityDisplayName(state, registry, profile);
-  const icon = registry?.icon ?? registry?.ic ?? state.attributes?.icon;
+  const icon = entityPresentationIcon(state, registry);
   return {
     entity,
     ...(typeof name === 'string' && name && { name }),
@@ -751,7 +760,22 @@ function groupRoomDevices(config, hass, locale) {
     if (additions.length) grouped.set(id, [...new Set([...(grouped.get(id) ?? []), ...additions])]);
   }
 
-  return { areas, grouped, visible, profiles, hiddenRooms: new Set(idList(config.hidden_room_ids)) };
+  const hiddenRooms = new Set(idList(config.hidden_room_ids));
+  const unplaced = grouped.get(unassigned);
+  if (unplaced?.length) {
+    // The fallback only contains controls that are absent from the current dashboard rooms.
+    const placed = new Set();
+    for (const [id, entities] of grouped) {
+      if (id === unassigned || hiddenRooms.has(id)) continue;
+      for (const entity of entities) {
+        if (!areas.get(id).hiddenEntities?.has(entity)) placed.add(entity);
+      }
+    }
+    const remaining = unplaced.filter(entity => !placed.has(entity));
+    if (remaining.length) grouped.set(unassigned, remaining);
+    else grouped.delete(unassigned);
+  }
+  return { areas, unassigned, grouped, visible, profiles, hiddenRooms };
 }
 
 function roomMemberIds(grouped, area, id, { includeLocallyHidden = false } = {}) {
@@ -1297,9 +1321,19 @@ function toolbarEntryLabel(entry) {
   return typeof entry.label === 'string' ? entry.label.trim().slice(0, 80) : '';
 }
 
-function dashboardToolbar(config, hass, roomIds) {
-  const entries = dashboardToolbarEntries(config);
-  if (!entries) return undefined;
+export function toolbarOverrideEntry(config, kind) {
+  const overrides = config.toolbar_overrides;
+  if (!TOOLBAR_OVERRIDE_KINDS.has(kind) || !overrides || typeof overrides !== 'object' ||
+      Array.isArray(overrides) || !Object.hasOwn(overrides, kind)) return;
+  const override = overrides[kind];
+  if (!override || typeof override !== 'object' || Array.isArray(override)) return;
+  const entry = { ...override, id: kind, kind };
+  delete entry.placement;
+  delete entry.path;
+  return entry;
+}
+
+function toolbarEntryProjector(config, hass, roomIds, entries) {
   const states = hass.states ?? {};
   const registry = hass.entities;
   const hidden = new Set(idList(config.hidden_entities));
@@ -1308,7 +1342,7 @@ function dashboardToolbar(config, hass, roomIds) {
   const describe = entity => visible(entity)
     ? presentEntity(entity, states[entity], registry?.[entity], profiles.get(entity)) : null;
   const vacuumPanels = new Set(entries.filter(({ entry }) => entry.kind === 'vacuum').map(({ id }) => id));
-  return entries.map(({ entry, id, path }) => {
+  return ({ entry, id, path }) => {
     const label = toolbarEntryLabel(entry);
     const icon = typeof entry.icon === 'string' ? entry.icon.trim() : '';
     const panelIcon = supportsToolbarPanelIcon(entry.kind) ? normalizeRoomIcon(entry.panel_icon) : undefined;
@@ -1338,32 +1372,40 @@ function dashboardToolbar(config, hass, roomIds) {
       ...(agenda && { calendar_agenda: agenda }), ...(mediaRemote && { media_remote: mediaRemote }),
       ...(mediaStage && { media_stage: mediaStage }),
       ...(orefMap && { oref_map: orefMap }), ...(vacuumMap && { vacuum_map: vacuumMap }) };
-  });
+  };
 }
 
 export function automaticToolbarKinds(context = {}) {
   return [context.automations?.length ? 'automations' : 'activity', 'security', 'presence', 'weather', 'energy', 'overview', 'settings'];
 }
 
+export function toolbarPanelHasContents(panel, discovered) {
+  return Boolean(discovered?.length || panel?.entities?.length || panel?.sections?.length ||
+    panel?.oref_map || panel?.media_stage || panel?.media_remote || panel?.vacuum_map || panel?.calendar_agenda);
+}
+
 export function availableAutomaticToolbarKinds(config, hass = {}) {
   return automaticToolbarKinds(config.context).filter(kind => ['activity', 'settings'].includes(kind) ||
-    (kind === 'overview' ? config.overview : config.context?.[kind])?.length || (kind === 'energy' && hass.panels?.energy));
+    toolbarPanelHasContents(config.toolbar_overrides?.[kind], kind === 'overview' ? config.overview : config.context?.[kind]) ||
+    (kind === 'energy' && hass.panels?.energy));
 }
 
 export function settingsScreenEntries(config, { includeMirroredOverview = true } = {}) {
   const configured = config.toolbar?.filter(item => item.placement === 'settings');
   if (configured?.length) return configured;
   const linked = new Set(config.toolbar?.filter(item => item.placement === 'linked').map(item => item.kind));
-  return ['overview', 'sensors', 'calendar', 'media', 'vacuum'].filter(kind => !linked.has(kind)).flatMap(kind => {
+  return automaticExtras.filter(kind => !linked.has(kind)).flatMap(kind => {
     const entities = kind === 'overview' ? config.overview : config.context?.[kind];
-    if (!entities?.length) return [];
     if (kind === 'overview') {
       // A promoted automatic Overview retains its single route in both locations.
       const overview = config.toolbar?.find(item =>
         item.kind === 'overview' && item.id === 'overview' && !item.placement);
-      if (overview) return includeMirroredOverview ? [{ ...overview, entities: overview.entities ?? entities }] : [];
+      if (overview) return includeMirroredOverview && entities?.length
+        ? [{ ...overview, entities: overview.entities ?? entities }] : [];
     }
-    return [{ kind, entities }];
+    const override = config.toolbar_overrides?.[kind];
+    if (!toolbarPanelHasContents(override, entities)) return [];
+    return [{ ...override, kind, entities: override?.entities ?? entities, automatic: true }];
   });
 }
 
@@ -1382,7 +1424,7 @@ export function popupAliasDestinations(config, hass = {}) {
     }),
   ]);
   const bar = card.toolbar?.filter(item => !item.placement) ?? availableAutomaticToolbarKinds(card, hass)
-    .map(kind => ({ kind }));
+    .map(kind => ({ ...card.toolbar_overrides?.[kind], kind }));
   if (card.fullscreen && !bar.some(item => item.kind === 'settings')) bar.push({ kind:'settings' });
   const extra = bar.some(item => item.kind === 'settings')
     ? settingsScreenEntries(card, { includeMirroredOverview: false }) : [];
@@ -1409,10 +1451,10 @@ export function shortcutPanelOptions(config) {
   })));
 }
 
-export function roomPanelOptions(config, hass) {
+export function roomPanelOptions(config) {
   const kinds = new Set(ROOM_PANEL_KINDS.values());
-  return (dashboardToolbar(config, hass) ?? []).filter(entry => kinds.has(entry.kind))
-    .map(({ id, label, kind }) => ({ id, label, kind }));
+  return (dashboardToolbarEntries(config) ?? []).flatMap(({ entry, id }) => kinds.has(entry.kind)
+    ? [{ id, label: toolbarEntryLabel(entry) || undefined, kind: entry.kind }] : []);
 }
 
 export function suggestedDashboard(hass) {
@@ -1434,6 +1476,12 @@ export function generateDashboard(config = {}, hass = {}) {
     title,
     rooms: projectRooms(config, hass, locale, membership),
   };
+  const freshHome = isFreshHomeStrategy(config);
+  const unassigned = card.rooms.some(room => room.id === membership.unassigned && room.entities.length);
+  if (freshHome || unassigned) {
+    card.home_discovery = { ...(freshHome && { fresh: true }),
+      ...(unassigned && { unassigned_room: membership.unassigned }) };
+  }
   if (!card.rooms.length) card.setup_rooms_on_empty = true;
   const popupAliases = normalizePopupAliases(config.popup_aliases);
   if (Object.keys(popupAliases).length) card.popup_aliases = popupAliases;
@@ -1447,13 +1495,24 @@ export function generateDashboard(config = {}, hass = {}) {
   }
   const context = dashboardContext(config, hass, locale);
   if (Object.keys(context).length) card.context = context;
-  const toolbar = dashboardToolbar(config, hass, new Set(card.rooms.map(room => room.id)));
-  if (toolbar !== undefined) card.toolbar = toolbar;
+  const toolbar = dashboardToolbarEntries(config);
+  const overrideEntries = [...TOOLBAR_OVERRIDE_KINDS].flatMap(kind => {
+    const entry = toolbarOverrideEntry(config, kind);
+    return entry ? [{ entry, id: kind }] : [];
+  });
+  if (toolbar || overrideEntries.length) {
+    const project = toolbarEntryProjector(config, hass, new Set(card.rooms.map(room => room.id)), toolbar ?? []);
+    if (toolbar) card.toolbar = toolbar.map(project);
+    if (overrideEntries.length) {
+      card.toolbar_overrides = Object.fromEntries(overrideEntries.map(entry => [entry.id, project(entry)]));
+    }
+  }
   const hidden = idList(config.hidden_entities);
   const sharedWallpapers = normalizeSharedWallpapers(config.shared_wallpapers);
   const appearanceHelpers = normalizeAppearanceHelpers(config.appearance_helpers, sharedWallpapers);
   if (Object.keys(appearanceHelpers).length) card.appearance_helpers = appearanceHelpers;
-  if (hidden.length && (card.appearance_helpers || toolbar?.some(entry => entry.sections?.some(section => section.discover)) ||
+  const discoveryPanels = [...(card.toolbar ?? []), ...Object.values(card.toolbar_overrides ?? {})];
+  if (hidden.length && (card.appearance_helpers || discoveryPanels.some(entry => entry.sections?.some(section => section.discover)) ||
       card.rooms.some(room => room.entities.some(device => device.effect_category_source ||
         device.boiler_detail_preference_entity)))) card.hidden_entities = hidden;
   if (sharedWallpapers.length) card.shared_wallpapers = sharedWallpapers;

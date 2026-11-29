@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { fixtureOrigin, poll, RESOURCE_URL } from './ha-acceptance-provision.mjs';
+import { verifyInstalledWallpapers } from './ha-acceptance-wallpapers.mjs';
 
 const NATIVE_PATH = '/local/community/bayit-9/bayit-9.js';
 const LEGACY_PATH = '/hacsfiles/bayit-9/bayit-9.js';
@@ -94,8 +95,10 @@ export async function installMarketplaceRelease(api, url, published, { request =
     'Marketplace did not register the expected versioned dashboard module');
   const asset = await request(moduleUrl.href, { redirect: 'error', signal: AbortSignal.timeout(15000) });
   assert.ok(asset.ok, 'The Marketplace module did not return HTTP success');
-  const installedDigest = 'sha256:' + createHash('sha256').update(new Uint8Array(await asset.arrayBuffer())).digest('hex');
+  const installedBytes = Buffer.from(await asset.arrayBuffer());
+  const installedDigest = 'sha256:' + createHash('sha256').update(installedBytes).digest('hex');
   assert.equal(installedDigest, digest, 'The Marketplace-served module differs from the published release asset');
+  await verifyInstalledWallpapers(moduleUrl, installedBytes, { request });
   assertMarketplaceEnabled(await command('info'));
   return moduleUrl.pathname + moduleUrl.search;
 }

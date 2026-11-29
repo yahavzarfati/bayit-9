@@ -144,7 +144,11 @@ export function createRoomGraphs(host, hass, context) {
   const compact = [];
   return {
     mount(config, fallback) {
-      if (!config.room_temperature_graph_color) return native.mount(sensorGraphConfig(config, { moreInfo: true }), fallback);
+      if (!config.room_temperature_graph_color) {
+        const glyph = config.room_icon ?? config.icon;
+        const cardConfig = sensorGraphConfig(config, { moreInfo: true });
+        return native.mount(glyph ? { ...cardConfig, icon: glyph } : cardConfig, fallback);
+      }
       const chart = createCompactHistoryChart({
         entity: config.entity, name: config.room_name, glyph: config.room_icon, color: config.room_temperature_graph_color,
       }, hass, { ...context, host, moreInfo: source => context.moreInfo(config, source) });

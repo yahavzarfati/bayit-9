@@ -44,6 +44,11 @@ trap cleanup EXIT
 
 receipt="$stage/published-release.json"
 node scripts/prepare-ha-marketplace-release.mjs "$repository" "$tag" "$receipt"
+previous_receipt=""
+if [[ -n "${BAYIT_QA_PREVIOUS_RELEASE_TAG:-}" ]]; then
+  previous_receipt="$stage/previous-release.json"
+  node scripts/prepare-ha-marketplace-release.mjs "$repository" "$BAYIT_QA_PREVIOUS_RELEASE_TAG" "$previous_receipt"
+fi
 mkdir -p -- "$results" "$stage/fixture/custom_components" "$stage/fixture/www"
 cp -R -- scripts/fixtures/bayit_acceptance_marketplace "$stage/fixture/custom_components/"
 printf '%s\n' "$marker" > "$stage/fixture/www/bayit-acceptance-marker.txt"
@@ -78,4 +83,5 @@ if [[ ! "$binding" =~ ^127\.0\.0\.1:[0-9]+$ ]]; then
 fi
 
 BAYIT_QA_URL="http://$binding" BAYIT_QA_MARKER="$marker" BAYIT_QA_MARKETPLACE_RECEIPT="$receipt" \
-  BAYIT_QA_HA_VERSION="$version" BAYIT_QA_RESULTS="$results" node scripts/ha-acceptance.mjs
+  BAYIT_QA_PREVIOUS_RELEASE_RECEIPT="$previous_receipt" BAYIT_QA_HA_VERSION="$version" \
+  BAYIT_QA_RESULTS="$results" node scripts/ha-acceptance.mjs

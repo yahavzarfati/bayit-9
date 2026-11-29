@@ -301,13 +301,13 @@ try {
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
       const hebrew = locale === 'he';
-      const names = { settings:hebrew ? 'מראה' : 'Appearance', calendar:hebrew ? 'יומן' : 'Calendar',
+      const names = { calendar:hebrew ? 'יומן' : 'Calendar',
         show:hebrew ? 'הצגת השבוע המלא' : 'Show the full week', hide:hebrew ? 'תצוגה מקוצרת' : 'Show less',
         partial:hebrew ? 'חלק מהיומנים אינם זמינים כרגע.' : 'Some calendars are unavailable right now.' };
       await assertCalendarLoadingGeometry(browser, locale, names.calendar);
       const open = async () => {
-        await page.getByRole('button',{name:names.settings,exact:true}).tap();
-        await page.getByRole('dialog').getByRole('button',{name:names.calendar,exact:true}).tap();
+        await page.locator('.chrome-button[data-role=screens]').tap();
+        await page.locator('.home-navigation').getByRole('button',{name:names.calendar,exact:true}).tap();
         return page.getByRole('dialog',{name:names.calendar,exact:true});
       };
       await page.goto(base + '?delayed&locale=' + locale);
@@ -657,14 +657,25 @@ try {
         window.fixture.setClockPreference(mode, lang);
         await new Promise(requestAnimationFrame);
       }, [preference, language]);
+      // The HA language preference selects the hour cycle. The dashboard language
+      // still determines the day-period label, whose spelling varies by browser ICU.
+      const expectedStart = await zonePage.evaluate(language =>
+        new Intl.DateTimeFormat(language, { hour:'numeric', minute:'2-digit', hourCycle:'h12',
+          timeZone:'America/Los_Angeles' }).format(new Date('2026-03-08T07:30:00Z')), locale);
+      const twelveHourStart = async time => {
+        const normalize = value => value.replace(/\s+/gu, ' ').trim();
+        assert.match(normalize(expectedStart), /11:30/);
+        const displayed = normalize(await time.innerText());
+        assert.ok(displayed.includes(normalize(expectedStart)), JSON.stringify({ displayed, expectedStart }));
+      };
       await setClock('language', 'en-US');
-      assert.match(await timeLabel.innerText(),/11:30\s*pm/i);
+      await twelveHourStart(timeLabel);
       await setClock('system', 'en-US');
       assert.match(await timeLabel.innerText(),/23:30/);
       await setClock('language', 'en-GB');
       assert.match(await timeLabel.innerText(),/23:30/);
       await setClock('12', 'en-GB');
-      assert.match(await timeLabel.innerText(),/11:30\s*pm/i);
+      await twelveHourStart(timeLabel);
       await setClock('24', 'en-US');
       assert.match(await timeLabel.innerText(),/23:30/);
       assert.deepEqual(await primaryRequests(), requestsWithZone);
@@ -673,7 +684,7 @@ try {
       const detailTime = zoneDialog.locator('.calendar-agenda-detail dd').first();
       assert.match(await detailTime.innerText(),/23:30/);
       await setClock('language', 'en-US');
-      assert.match(await detailTime.innerText(),/11:30\s*pm/i);
+      await twelveHourStart(detailTime);
       await setClock('24', 'en-US');
       await zonePage.keyboard.press('Escape');
       await appointment.waitFor();

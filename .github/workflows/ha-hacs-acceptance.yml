@@ -7,6 +7,10 @@ on:
         description: Published Bayit 9 release tag
         required: true
         type: string
+      previous_release_tag:
+        description: Optional older published stable release to install before updating
+        required: false
+        type: string
       use_github_app:
         description: Use the dedicated read-only GitHub App instead of the job token
         required: false
@@ -43,6 +47,7 @@ jobs:
         env:
           BAYIT_QA_HACS_TOKEN: ${{ steps.hacs-token.outputs.token || github.token }}
           BAYIT_QA_RELEASE_TAG: ${{ inputs.release_tag }}
+          BAYIT_QA_PREVIOUS_RELEASE_TAG: ${{ inputs.previous_release_tag }}
         run: bash scripts/run-ha-hacs-acceptance.sh "$GITHUB_REPOSITORY" "$BAYIT_QA_RELEASE_TAG"
       - name: Collect the synthetic browser failure screenshot
         if: failure()

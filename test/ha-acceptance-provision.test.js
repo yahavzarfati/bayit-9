@@ -1,8 +1,34 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { connect, FIXTURE_HOME, fixtureOrigin, onboard, ROOM_NAME, RESOURCE_URL, seedLovelace } from '../scripts/ha-acceptance-provision.mjs';
 
+import { verifyInstalledWallpapers } from '../scripts/ha-acceptance-wallpapers.mjs';
+import { catalog } from '../src/wallpaper-catalog.js';
+
 const base = 'http://127.0.0.1:39048';
+
+test('HA acceptance checks every stock photo beside the module that references it', async () => {
+  const assets = Object.values(catalog).flatMap(({ photo }) => photo ? [photo.full, photo.preview] : []);
+  const moduleUrl = new URL('/local/community/bayit-9/bayit-9.js?v=123-v0.91.0', base);
+  const directory = new URL('../dist/', import.meta.url);
+  const moduleBytes = await readFile(new URL('bayit-9.js', directory));
+  const requested = [];
+  assert.ok(assets.length > 0);
+  const verified = await verifyInstalledWallpapers(moduleUrl, moduleBytes, { request: async (url, options) => {
+    const path = new URL(url);
+    const name = path.pathname.split('/').at(-1);
+    assert.equal(path.href, new URL(name, moduleUrl).href);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.headers, undefined);
+    assert.ok(assets.includes(name));
+    requested.push(name);
+    return new Response(await readFile(new URL(name, directory)));
+  } });
+  assert.equal(verified, assets.length);
+  assert.deepEqual(requested.sort(), assets.sort());
+});
+
 const marker = 'f8b674cd7c38bf344f6382c524eeb307';
 const json = obj => new Response(JSON.stringify(obj), { headers: { 'content-type': 'application/json' } });
 const newStatus = ['user', 'core_config', 'analytics', 'integration'].map(step => ({ step, done: false }));

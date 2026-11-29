@@ -8,7 +8,10 @@ const origin = 'http://127.0.0.1:18256';
 const repository = 'fake-owner/bayit-9';
 const repositoryUrl = 'https://github.com/' + repository;
 const testToken = 'synthetic-job-token';
-const bundle = 'export const synthetic = true;';
+const wallpaper = Buffer.from('RIFF0000WEBPsynthetic asset');
+const fingerprint = createHash('sha256').update(wallpaper).digest('hex').slice(0, 12);
+const wallpaperName = 'bayit9-wallpaper-synthetic-old-release-preview-' + fingerprint + '.webp';
+const bundle = 'export const wallpaper = ' + JSON.stringify(wallpaperName) + ';';
 const digest = 'sha256:' + createHash('sha256').update(bundle).digest('hex');
 const published = { repository, tag: 'v0.1.0', digest, prerelease: false };
 const fixtureReadiness = { timeout: 1000, interval: 0 };
@@ -16,9 +19,11 @@ const fixtureReadiness = { timeout: 1000, interval: 0 };
 test('Marketplace preflight accepts the same-repository job credential without HACS upstream access', async () => {
   const visited = [];
   const download = repositoryUrl + '/releases/download/' + published.tag + '/bayit-9.js';
+  const taggedUrl = 'https://raw.githubusercontent.com/' + repository + '/refs/tags/' +
+    published.tag + '/dist/bayit-9.js';
   const request = async (url, options) => {
     visited.push(url);
-    if (url === download) {
+    if (url === download || url === taggedUrl) {
       assert.equal(options.headers, undefined);
       return new Response(bundle);
     }
@@ -42,7 +47,8 @@ test('Marketplace preflight accepts the same-repository job credential without H
   assert.equal(visited.some(url => url.includes('/repos/hacs/')), false);
 });
 
-function native({ release = published, override = {}, existing = [], actualBundle = bundle, readiness = fixtureReadiness } = {}) {
+function native({ release = published, override = {}, existing = [], actualBundle = bundle,
+  actualWallpaper = wallpaper, readiness = fixtureReadiness } = {}) {
   const calls = [];
   const repositoryId = '1234';
   const moduleUrl = '/local/community/bayit-9/bayit-9.js?v=' + repositoryId + '-' + release.tag;
@@ -100,9 +106,11 @@ function native({ release = published, override = {}, existing = [], actualBundl
     },
   };
   const request = async (url, options) => {
-    assert.equal(url, origin + moduleUrl);
     assert.equal(options.redirect, 'error');
-    return new Response(actualBundle);
+    assert.equal(options.headers, undefined);
+    if (url === origin + moduleUrl) return new Response(actualBundle);
+    assert.equal(url, origin + '/local/community/bayit-9/' + wallpaperName);
+    return new Response(actualWallpaper);
   };
   const run = () => installMarketplaceRelease(api, origin, release, { request, readiness });
   return { calls, moduleUrl, run };
@@ -158,6 +166,11 @@ test('Marketplace acceptance rejects preloaded modules, disabled integration, wr
   ]) {
     await assert.rejects(native(options).run(), message);
   }
+});
+
+test('Marketplace rejects an installed wallpaper with stale bytes under a release filename', async () => {
+  const { run } = native({ actualWallpaper: Buffer.from('RIFF0000WEBPstale asset') });
+  await assert.rejects(run(), /differs from its fingerprint.*synthetic-old-release-preview/);
 });
 
 test('Marketplace keeps upstream error bodies out of acceptance output', async () => {

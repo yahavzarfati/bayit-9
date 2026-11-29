@@ -1,9 +1,18 @@
 const OWNED = 'data-bayit-page-chrome';
+const PAGE_WALLPAPER = '--bayit-page-wallpaper';
 const EARLY_LEASE_MS = 1800;
 const DIALOG_LOAD_MS = 2000;
 const NATIVE_DIALOG = 'dialog[open], ha-dialog[open], ha-md-dialog[open]';
 const elements = new WeakMap();
 const early = new WeakMap();
+
+const VIEWPORT_CSS = `
+  html[${OWNED}] {
+    overflow: hidden !important;
+    overscroll-behavior-y: none;
+    background: var(${PAGE_WALLPAPER},#141414) !important;
+  }
+`;
 
 const ROOT_CSS = `
   :host([${OWNED}]) > div:not(.edit-mode) > .header { display: none !important; }
@@ -97,16 +106,18 @@ function release(host, owner) {
   if (record.owners.size) return;
   record.style.remove();
   host.removeAttribute(OWNED);
+  if (host === host.ownerDocument.documentElement) host.style.removeProperty(PAGE_WALLPAPER);
   elements.delete(host);
 }
 
 function claim(host, css, owner) {
-  if (!host?.shadowRoot) return;
+  const doc = host.ownerDocument;
+  const styleParent = host === doc.documentElement ? doc.head : host.shadowRoot;
   let record = elements.get(host);
   if (!record) {
-    const style = host.ownerDocument.createElement('style');
+    const style = doc.createElement('style');
     style.textContent = css;
-    host.shadowRoot.append(style);
+    styleParent.append(style);
     host.setAttribute(OWNED, '');
     record = { style, owners: new Set() };
     elements.set(host, record);
@@ -163,7 +174,8 @@ function watch(doc, find, { editing = () => false, onChange, expired } = {}) {
       target.drawer.open || target.drawer.hasAttribute('open') || nativeDialog;
     setHidden(suspended ? new Map() : new Map([
       [target.main, MAIN_CSS], [target.drawer, DRAWER_CSS], [target.root, ROOT_CSS],
-    ].filter(([host]) => host?.shadowRoot)));
+      [doc.head && doc.documentElement, VIEWPORT_CSS],
+    ].filter(([host]) => host === doc.documentElement || host?.shadowRoot)));
   }
 
   function closeDialog(tag) {
@@ -260,6 +272,7 @@ export function createPageChrome(card, { onChange } = {}) {
   let ownsPage = false;
   let rendered = false;
   let releaseLaunch;
+  let wallpaper;
   const doc = card.ownerDocument;
   const win = doc.defaultView;
   const find = id => {
@@ -290,8 +303,13 @@ export function createPageChrome(card, { onChange } = {}) {
     }
   }
 
+  function paintWallpaper() {
+    if (ownsPage && wallpaper) doc.documentElement.style.setProperty(PAGE_WALLPAPER, wallpaper);
+  }
+
   function changed(owned) {
     ownsPage = owned;
+    paintWallpaper();
     updateLaunchHandoff();
     onChange?.(owned);
   }
@@ -318,6 +336,10 @@ export function createPageChrome(card, { onChange } = {}) {
       if (!lease || rendered) return;
       rendered = true;
       updateLaunchHandoff();
+    },
+    setWallpaper(background) {
+      wallpaper = background;
+      paintWallpaper();
     },
     showHomeAssistantMenu: () => setBypass(true),
     toggleHomeAssistantMenu: () => setBypass(!new URL(win.location.href).searchParams.has('disable_km')),

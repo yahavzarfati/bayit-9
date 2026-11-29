@@ -12,6 +12,8 @@ import {
   supportsRoomTemperatureSource, supportsRoomApplianceTile, supportsRoomBoilerQuickPower, supportsRoomBoilerScheduleEntry, supportsRoomCompactDevice, usesAutomaticRoomDevices,
 } from './strategy-model.js';
 import { languages } from './bayit-dashboard-i18n.js';
+import { ROOM_ICONS } from './home-edit.js';
+import { createIconKeyboard, iconKeyboardStyles } from './icon-keyboard.js';
 import { climateOptionLabel } from './panel-controls.js';
 import { buildToolbarEditor } from './toolbar-editor.js';
 import { activityKinds, activitySources, normalizeRoomActivities } from './room-appliance.mjs';
@@ -42,6 +44,8 @@ const WORDS = {
     unavailableEffect: 'Currently unavailable', noEffectLights: 'No visible lights currently report effects.',
     noEffectOptions: 'This light is not reporting effects right now. Saved categories are kept.',
     title: 'Dashboard title', language: 'Language', automatic: 'Home Assistant language',
+    setupDashboard: 'Dashboard', setupGeneral: 'General', setupRoomsAndDevices: 'Rooms and devices',
+    setupAdvancedControls: 'Advanced device controls',
     areas: 'Rooms', unassigned: 'Include devices without a room',
     roomSelection: 'Rooms on the dashboard', allRooms: 'Automatic', selectedRooms: 'Choose rooms and order',
     shownRoomOrder: 'Displayed rooms and order',
@@ -56,8 +60,6 @@ const WORDS = {
     newRoomName: 'New room name', newRoomHint: 'This room exists only on this dashboard.',
     finishNewRoom: 'Create this room or cancel it before saving the dashboard.',
     roomName: 'Room display name', roomToEdit: 'Room to customize', roomIcon: 'Room icon', defaultRoomIcon: 'Default icon',
-    customRoomIcon: 'Custom icon', customRoomIconName: 'Custom icon name',
-    invalidRoomIcon: 'Enter an icon name such as mdi:compass-outline.',
     roomTitleBreak: 'Room name line break in classic layout', roomTitleAuto: 'Wrap automatically',
     roomControlDisplay: 'Device display', roomControlDevice: 'Device to customize', roomControlName: 'Name in this room',
     roomDevicePopupName: 'Device popup title',
@@ -129,7 +131,7 @@ const WORDS = {
     roomTemplateDaily: 'Daily controls', roomTemplateComfort: 'Comfort and readings', roomTemplateAccess: 'Access and security',
     roomTemplateCopy: 'Use layout from', roomTemplateSkip: 'Leave in automatic grouping',
     roomTemplateHint: 'Choose a layout and check which devices from this room go in each group. Other devices stay in automatic groups.',
-    roomTemplateReplace: 'Replace this room’s current groups', roomTemplateApply: 'Apply room layout',
+    roomTemplateReplace: 'Replace this room’s current groups', roomTemplateCreate: 'Create groups', roomTemplateReplaceAction: 'Replace groups',
     roomTemplateEmpty: 'This layout has no groups that can be filled here.',
     roomTemplateApplied: 'Layout added to the dashboard draft.',
     roomTemplateNeedsRoom: 'Assign devices to a room in Home Assistant or create a room with devices to begin.',
@@ -143,7 +145,7 @@ const WORDS = {
     addToSection: 'Move to this section', removeFromSection: 'Remove from section', sectionEmpty: 'No devices in this section.',
     noDevices: 'No devices selected.', noMatches: 'No matching devices', missing: 'Unavailable',
     discovery: 'Automatic device selection', controls: 'Controls only', allDevices: 'All supported devices',
-    appearance: 'Appearance', background: 'Wallpaper', layout: 'Room titles', shape: 'Button shape',
+    appearance: 'Shared appearance settings', background: 'Wallpaper', layout: 'Room titles', shape: 'Button shape',
     wideAlignment: 'Align dashboard to the left on wide screens',
     appearanceSync: 'Save admin appearance choices for the household immediately',
     appearanceHelpers: 'Household appearance helpers', appearanceSetting: 'Setting to share',
@@ -225,6 +227,8 @@ const WORDS = {
     unavailableEffect: 'לא זמין כרגע', noEffectLights: 'אין כרגע מנורות מוצגות שמדווחות על אפקטים.',
     noEffectOptions: 'המנורה אינה מדווחת כרגע על אפקטים. הקטגוריות הקיימות נשמרות.',
     title: 'שם הדשבורד', language: 'שפה', automatic: 'שפת Home Assistant',
+    setupDashboard: 'דשבורד', setupGeneral: 'כללי', setupRoomsAndDevices: 'חדרים ומכשירים',
+    setupAdvancedControls: 'שליטה מתקדמת במכשירים',
     areas: 'חדרים', unassigned: 'הצגת מכשירים ללא חדר',
     roomSelection: 'חדרים בדשבורד', allRooms: 'בחירה אוטומטית', selectedRooms: 'בחירת חדרים וסדר',
     shownRoomOrder: 'חדרים מוצגים וסדר',
@@ -239,8 +243,6 @@ const WORDS = {
     newRoomName: 'שם החדר החדש', newRoomHint: 'החדר יופיע בדשבורד הזה בלבד.',
     finishNewRoom: 'צרו את החדר או בטלו את היצירה לפני שמירת הדשבורד.',
     roomName: 'שם החדר לתצוגה', roomToEdit: 'חדר להתאמה אישית', roomIcon: 'סמל החדר', defaultRoomIcon: 'סמל ברירת המחדל',
-    customRoomIcon: 'סמל מותאם אישית', customRoomIconName: 'שם הסמל המותאם',
-    invalidRoomIcon: 'הזינו שם סמל, למשל mdi:compass-outline.',
     roomTitleBreak: 'חלוקת שם החדר לשורות בפריסה הקלאסית', roomTitleAuto: 'גלישה לפי רוחב הכרטיס',
     roomControlDisplay: 'תצוגת מכשירים', roomControlDevice: 'מכשיר להתאמה אישית', roomControlName: 'שם המכשיר בחדר הזה',
     roomDevicePopupName: 'כותרת חלונית המכשיר',
@@ -312,7 +314,7 @@ const WORDS = {
     roomTemplateDaily: 'שליטה יומיומית', roomTemplateComfort: 'נוחות ומדידות', roomTemplateAccess: 'כניסה ואבטחה',
     roomTemplateCopy: 'שימוש בפריסה של', roomTemplateSkip: 'השארה בקיבוץ האוטומטי',
     roomTemplateHint: 'בחרו פריסה ובדקו אילו מכשירים מהחדר יופיעו בכל קבוצה. שאר המכשירים נשארים בקיבוץ האוטומטי.',
-    roomTemplateReplace: 'החלפת הקבוצות הקיימות בחדר הזה', roomTemplateApply: 'החלת פריסת חדר',
+    roomTemplateReplace: 'החלפת הקבוצות הקיימות בחדר הזה', roomTemplateCreate: 'יצירת קבוצות', roomTemplateReplaceAction: 'החלפת קבוצות',
     roomTemplateEmpty: 'אין קבוצות בפריסה הזו שאפשר למלא בחדר.',
     roomTemplateApplied: 'הפריסה נוספה לטיוטת הדשבורד.',
     roomTemplateNeedsRoom: 'כדי להתחיל, שייכו מכשירים לחדר ב־Home Assistant או צרו חדר עם מכשירים.',
@@ -326,7 +328,7 @@ const WORDS = {
     addToSection: 'העברה לקבוצה זו', removeFromSection: 'הסרה מהקבוצה', sectionEmpty: 'אין מכשירים בקבוצה זו.',
     noDevices: 'לא נבחרו מכשירים.', noMatches: 'לא נמצאו מכשירים מתאימים', missing: 'לא זמין',
     discovery: 'בחירת מכשירים אוטומטית', controls: 'מכשירים נשלטים בלבד', allDevices: 'כל המכשירים הנתמכים',
-    appearance: 'מראה', background: 'רקע', layout: 'שמות חדרים', shape: 'צורת כפתורים',
+    appearance: 'הגדרות מראה משותפות', background: 'רקע', layout: 'שמות חדרים', shape: 'צורת כפתורים',
     wideAlignment: 'הצמדת הדשבורד לשמאל במסכים רחבים',
     appearanceSync: 'שמירה מיידית של בחירות מנהל הבית לכל הבית',
     appearanceHelpers: 'עזרים למראה משותף', appearanceSetting: 'הגדרה לשיתוף',
@@ -396,21 +398,6 @@ const WORDS = {
 const ROOM_SECTION_TYPES = ['lights', 'covers', 'climate', 'heating', 'sensors', 'devices',
   'garage', 'weather', 'security', 'media', 'vacuum', 'laundry'];
 
-const ROOM_ICONS = {
-  'mdi:home-outline': { en: 'Home', he: 'בית' },
-  'mdi:sofa-outline': { en: 'Living room', he: 'סלון' },
-  'mdi:stove': { en: 'Kitchen', he: 'מטבח' },
-  'mdi:bed-outline': { en: 'Bedroom', he: 'חדר שינה' },
-  'mdi:shower': { en: 'Bathroom', he: 'מקלחת' },
-  'mdi:desk': { en: 'Office', he: 'משרד' },
-  'mdi:toy-brick-outline': { en: 'Playroom', he: 'חדר משחקים' },
-  'mdi:washing-machine': { en: 'Laundry', he: 'כביסה' },
-  'mdi:garage-variant': { en: 'Garage', he: 'חניה' },
-  'mdi:tree-outline': { en: 'Garden', he: 'גינה' },
-  'mdi:floor-plan': { en: 'Hallway', he: 'מסדרון' },
-  'mdi:door-open': { en: 'Entrance', he: 'כניסה' },
-};
-
 const CSS = '\
 :host { display: block; color: var(--primary-text-color); }\
 form { display: grid; gap: 14px; padding-block: 8px; }\
@@ -451,20 +438,6 @@ const ROOM_CSS = `
 .room-add-hint { overflow-wrap: anywhere; }
 .room-add-hint:not(:empty) { margin-block-start: 6px; }
 .room-choice-heading { margin: 3px 0 0; font-size: 1em; }
-.room-icon-field { display: grid; grid-template-columns: minmax(0,1fr) 44px; gap: 8px; align-items: end; }
-.room-icon-options { display: grid; gap: 8px; min-inline-size: 0; }
-.room-icon-field ha-icon-picker {
-  --ha-color-on-surface-default: var(--primary-text-color, currentColor);
-  --ha-color-text-secondary: var(--secondary-text-color, currentColor);
-  --ha-color-fill-primary-quiet-resting: color-mix(in srgb, var(--primary-text-color, currentColor) 16%, transparent);
-  /* Web Awesome's inherited tokens are resolved against the outer Home Assistant theme. */
-  --wa-form-control-value-color: var(--ha-color-on-surface-default);
-  --wa-form-control-placeholder-color: var(--ha-color-text-secondary);
-  --ha-color-neutral-60: var(--ha-color-text-secondary);
-  --wa-color-neutral-on-normal: var(--ha-color-text-secondary);
-  --wa-color-neutral-on-quiet: var(--ha-color-text-secondary);
-}
-.room-icon-preview { box-sizing: border-box; inline-size: 44px; block-size: 44px; display: grid; place-items: center; border: 1px solid var(--divider-color,#999); border-radius: 8px; }
 .room-danger { justify-self: start; color: var(--error-color,#b00020); border-color: currentColor; }
 .room-layout-group { display: grid; gap: 8px; }
 .room-layout-group legend { max-inline-size: 100%; overflow-wrap: anywhere; }
@@ -481,7 +454,7 @@ const GLASS_EDITOR_CSS = `
   border-color: var(--setup-control-line);
   border-radius: 12px;
 }
-:host(.setup-editor) :is(details, fieldset, .room-icon-preview) {
+:host(.setup-editor) :is(details, fieldset) {
   border-color: var(--setup-divider);
   border-radius: 14px;
 }
@@ -499,6 +472,77 @@ const GLASS_EDITOR_CSS = `
   :host(.setup-editor) :is(input:not([type=checkbox]), select, textarea, button) {
     border-color: currentColor;
   }
+}
+`;
+
+const SETUP_INDEX_CSS = `
+.setup-index { gap: 16px; }
+.setup-category { display: grid; gap: 8px; min-inline-size: 0; }
+.setup-category-heading { margin: 0; font-size: .93em; font-weight: 650; }
+.setup-index-fields {
+  display: grid; gap: 8px 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+:host(.setup-editor) .setup-index-language { position: relative; }
+:host(.setup-editor) .setup-index-language select {
+  appearance: none; background: transparent; padding-inline-end: 34px;
+}
+:host(.setup-editor) .setup-index-language::after {
+  content: ''; position: absolute; pointer-events: none;
+  inset-inline-end: 15px; inset-block-end: 20px; inline-size: 6px; block-size: 6px;
+  border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(45deg);
+}
+.setup-index-menu { border: 1px solid var(--setup-divider, var(--divider-color, #999)); border-radius: 14px; }
+.setup-index-menu > details { border: 0; border-radius: 0; padding: 0 12px; }
+:host(.setup-editor) .setup-index-menu > details { border-radius: 0; }
+.setup-index-menu > details + details { border-block-start: 1px solid var(--setup-divider, var(--divider-color, #999)); }
+.setup-index-menu > details[open] { padding-block-end: 12px; }
+.setup-index-menu > details > summary { box-sizing: border-box; min-block-size: 44px; padding-block: 12px; }
+`;
+
+const COMPACT_EDITOR_CSS = `
+@media (max-width: 430px) {
+  form { min-inline-size: 0; gap: 8px; padding-block: 4px; }
+  form:focus-visible { outline: none; }
+  :is(.stack, .record, .actions, .setup-index-menu) { min-inline-size: 0; }
+  .stack { gap: 7px; margin-block-start: 4px; }
+  :is(details, .stack) > .stack { margin-block-start: 0; }
+  .grid, .actions, .record { gap: 6px; }
+  label.field { gap: 4px; }
+  :is(.field > span, summary, legend, button, p, small) { overflow-wrap: anywhere; }
+  :is(input:not([type=checkbox]), select, textarea, fieldset) { min-inline-size: 0; max-inline-size: 100%; }
+  :host(.setup-editor) select { appearance: none; -webkit-appearance: none; }
+  :host(.setup-editor) select option { background: var(--card-background-color,#fff); color: var(--primary-text-color); }
+  :host(.setup-editor) label.field:has(> select:not([multiple]):last-child) { position: relative; }
+  :host(.setup-editor) label.field > select:not([multiple]) { padding-inline-end: 30px; }
+  :host(.setup-editor) label.field:has(> select:not([multiple]):last-child)::after {
+    content: ''; position: absolute; pointer-events: none; color: currentColor;
+    inset-inline-end: 13px; inset-block-end: 20px; inline-size: 6px; block-size: 6px;
+    border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+  }
+  :is(button, summary, label.check) { min-block-size: 44px; box-sizing: border-box; }
+  button { min-inline-size: 44px; max-inline-size: 100%; padding-inline: 8px; }
+  summary { padding-block: 10px; }
+  details { padding: 0 7px; }
+  details[open] { padding-block-end: 7px; }
+  fieldset { margin-inline: 0; padding: 7px; }
+  legend { max-inline-size: 100%; }
+  input[type=checkbox] { margin-inline-end: 7px; }
+  :focus-visible { outline-offset: -2px; }
+  .room-entry { gap: 4px; padding-block: 3px; }
+  .room-entry-buttons { gap: 2px; }
+  .room-add { gap: 5px; }
+  .room-layout-group { gap: 6px; }
+  .setup-index { gap: 10px; }
+  .setup-category { gap: 5px; }
+  .setup-category-heading { padding-inline: 2px; }
+  .setup-index-fields { gap: 6px; }
+  .setup-index-menu > details { padding-inline: 7px; }
+  .setup-index-menu > details[open] { padding-block-end: 7px; }
+  .setup-index-menu > details > summary { padding-block: 10px; }
+}
+@media (min-width: 341px) and (max-width: 430px) {
+  .room-add { grid-template-columns: minmax(0,1fr) fit-content(42%); }
 }
 `;
 
@@ -626,16 +670,22 @@ function select(opts, value) {
   return input;
 }
 
-function mdiIconInput(value, placeholder) {
-  return node('input', { value: value ?? '', placeholder, dir: 'ltr', maxLength: 120,
-    pattern: 'mdi:[a-z0-9\\-]+', spellcheck: false, autocapitalize: 'off' });
-}
-
 let nextLabel = 0;
 function field(text, input) {
   const label = node('span', { id: 'bayit9-editor-label-' + ++nextLabel, textContent: text });
   input.setAttribute('aria-labelledby', label.id);
   return node('label', { className: 'field' }, [label, input]);
+}
+
+function focusSetting(control, { keepTextFocus = false } = {}) {
+  if (!control) return;
+  const textEntry = control.matches('textarea, input:is(:not([type]),[type=text],[type=search],[type=number],[type=tel],[type=url],[type=email],[type=password])');
+  const focusCaption = textEntry && !keepTextFocus;
+  const target = focusCaption ? control.closest('label.field')?.firstElementChild : control;
+  if (!target) return;
+  if (focusCaption) target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
 function button(text, click) {
@@ -684,6 +734,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
   #config = { type: 'custom:' + STRATEGY_NAME };
   #open = {};
   #toolbarView = {};
+  #toolbarContext;
   #lightEffectEntity = '';
   #lightEffectGroup = 0;
   #refreshLightEffects;
@@ -754,6 +805,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
   }
 
   openRooms({ create = false, roomId, focus = 'name', manage = false } = {}) {
+    this.#toolbarContext = undefined;
     this.#roomContext = undefined;
     this.#open.rooms = true;
     if (focus === 'templates') {
@@ -768,7 +820,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
       return true;
     }
     if (create) {
-      this.#open.newRoom = true;
+      this.#roomContext = 'create';
       this.#renderRoomChange('new-room-name');
       return true;
     }
@@ -804,6 +856,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     const language = languageFor(this.#config.locale, this.#hass);
     if (!discoverRooms(this.#config, this.#hass, language).some(room => room.id === roomId)) return false;
 
+    this.#toolbarContext = undefined;
     this.#roomContext = undefined;
     this.#open.shortcuts = true;
     this.#shortcutRoom = roomId;
@@ -812,20 +865,33 @@ export class Bayit9StrategyEditor extends HTMLElement {
     return true;
   }
 
+  openToolbar(target) {
+    this.#roomContext = undefined;
+    this.#toolbarContext = { target };
+    this.#toolbarView = {};
+    this.render();
+    const form = this.shadowRoot.querySelector('[data-toolbar-context]');
+    form?.focus({ preventScroll: true });
+    return !target || Boolean(form?.querySelector('.toolbar-editor-detail'));
+  }
+
   focusPendingRoom() {
     if (!this.#newRoomName.trim()) return false;
-    const selector = 'details[data-new-room-editor]';
+    const selector = '[data-new-room-editor]';
     let pane = this.shadowRoot.querySelector(selector);
-    this.#open.newRoom = true;
     if (!pane) {
-      this.#open.rooms = true;
-      this.#renderRoomChange();
+      if (this.#roomContext || this.#toolbarContext) this.openRooms({ create: true });
+      else {
+        this.#open.rooms = this.#open.newRoom = true;
+        this.#renderRoomChange();
+      }
       pane = this.shadowRoot.querySelector(selector);
     }
     if (pane) {
-      pane.open = true;
-      pane.querySelector('[data-room-save-hint]').hidden = false;
-      pane.querySelector('[data-room-focus="new-room-name"]').focus();
+      if (pane.localName === 'details') pane.open = true;
+      const hint = pane.querySelector('[data-room-save-hint]');
+      hint.hidden = false;
+      focusSetting(hint.firstElementChild);
     }
     return true;
   }
@@ -858,7 +924,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     }));
     if (Object.hasOwn(change, 'hidden_entities')) this.#refreshLightEffects?.(true);
     if (Object.hasOwn(change, 'hidden_entities') || Object.hasOwn(change, 'shared_wallpapers')) this.#refreshAppearanceHelpers?.();
-    if (Object.hasOwn(change, 'toolbar')) {
+    if (Object.hasOwn(change, 'toolbar') || Object.hasOwn(change, 'toolbar_overrides')) {
       this.#refreshShortcutRoutes?.();
       this.#refreshRoomPanelLinks?.();
     }
@@ -869,7 +935,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     this.#renderRoomChange(focusKey);
   }
 
-  #renderRoomChange(focusKey) {
+  #renderRoomChange(focusKey, options) {
     // Replacing the form can reset scroll in the enclosing dashboard or Home Assistant dialog.
     const scrollPositions = [];
     for (let ancestor = this; ancestor; ancestor = ancestor.parentElement ?? ancestor.getRootNode().host) {
@@ -881,8 +947,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     const matches = [...this.shadowRoot.querySelectorAll('[data-room-focus]')];
     const focus = matches.find(item => item.dataset.roomFocus === focusKey && !item.disabled)
       ?? matches.find(item => !item.disabled && item.dataset.roomFocus === focusKey.replace(/:(up|down)$/, (_, direction) => direction === 'up' ? ':down' : ':up'));
-    focus?.focus({ preventScroll: true });
-    focus?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    focusSetting(focus, options);
   }
 
   #roomOverride(room) {
@@ -920,71 +985,25 @@ export class Bayit9StrategyEditor extends HTMLElement {
   }
 
   #roomIconPicker(room, override, words, language) {
-    const options = [['', words.defaultRoomIcon], ...Object.entries(ROOM_ICONS).map(([icon, names]) => [icon, names[language]])];
-    const current = normalizeRoomIcon(override.icon);
-    const custom = current && !Object.hasOwn(ROOM_ICONS, current);
-    const choice = select([...options, ['custom', words.customRoomIcon]], custom ? 'custom' : current ?? '');
-    choice.dataset.roomFocus = 'room-icon';
-    const input = mdiIconInput(current, 'mdi:compass-outline');
-    input.dataset.roomFocus = 'room-custom-icon';
-    const fieldRow = field(words.customRoomIconName, input);
-    fieldRow.hidden = !custom;
-    const warning = node('small', { className: 'error', hidden: true, textContent: words.invalidRoomIcon,
-      id: input.getAttribute('aria-labelledby') + '-error' });
-    warning.setAttribute('role', 'status');
-    input.setAttribute('aria-describedby', warning.id);
-    fieldRow.append(warning);
     const area = Object.entries(this.#hass.areas ?? {}).find(([id, item]) => (item.area_id ?? id) === room.id)?.[1];
-    const defaultIcon = area?.icon || 'mdi:home-outline';
-    const preview = node('ha-icon');
-    preview.setAttribute('aria-hidden', 'true');
-    const save = icon => {
-      const next = { ...this.#roomOverride(room.id) };
-      if (next.icon === icon) return;
-      if (icon) next.icon = icon;
-      else delete next.icon;
-      this.#commitRoomOverride(room.id, next);
-    };
-    const draw = () => {
-      const value = input.value.trim();
-      const icon = normalizeRoomIcon(value);
-      const invalid = Boolean(value && !icon);
-      warning.hidden = !invalid;
-      input.setAttribute('aria-invalid', String(invalid));
-      input.setCustomValidity(invalid ? words.invalidRoomIcon : '');
-      const previous = normalizeRoomIcon(this.#roomOverride(room.id).icon);
-      preview.setAttribute('icon', (invalid ? previous : icon) ?? defaultIcon);
-      return !invalid;
-    };
-    const commit = () => {
-      if (!draw()) return;
-      input.value = input.value.trim();
-      save(normalizeRoomIcon(input.value));
-    };
-    input.addEventListener('input', draw);
-    input.addEventListener('change', commit);
-    input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing) return;
-      event.preventDefault();
-      commit();
+    const picker = createIconKeyboard({
+      document: this.ownerDocument,
+      locale: language,
+      label: words.roomIcon,
+      value: normalizeRoomIcon(override.icon),
+      fallback: normalizeRoomIcon(area?.icon) ?? 'mdi:home-outline',
+      resetLabel: words.defaultRoomIcon,
+      suggestions: Object.entries(ROOM_ICONS).map(([icon, names]) => ({ icon, name: names[language] })),
+      onChange: icon => {
+        const next = { ...this.#roomOverride(room.id) };
+        if (icon === normalizeRoomIcon(next.icon)) return;
+        if (icon) next.icon = icon;
+        else delete next.icon;
+        this.#commitRoomOverride(room.id, next);
+      },
     });
-    choice.addEventListener('change', () => {
-      fieldRow.hidden = choice.value !== 'custom';
-      if (fieldRow.hidden) {
-        input.value = choice.value;
-        save(choice.value || undefined);
-      } else {
-        input.value = normalizeRoomIcon(this.#roomOverride(room.id).icon) ?? '';
-        input.focus();
-        input.select();
-      }
-      draw();
-    });
-    draw();
-    return node('div', { className: 'room-icon-field' }, [
-      node('div', { className: 'room-icon-options' }, [field(words.roomIcon, choice), fieldRow]),
-      node('span', { className: 'room-icon-preview' }, [preview]),
-    ]);
+    picker.trigger.dataset.roomFocus = 'room-icon';
+    return picker.element;
   }
 
   #discoveredRoomMembers(id, language) {
@@ -1061,7 +1080,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
       const byId = new Map(room.entities.map(item => [item.entity, item.name]));
       const captions = distinctEntityLabels([...byId.keys()], id => byId.get(id));
       let expected;
-      const apply = button(words.roomTemplateApply, () => {
+      const apply = button(needsReplacement ? words.roomTemplateReplaceAction : words.roomTemplateCreate, () => {
         const current = this.#roomTemplateRooms(language).find(item => item.id === room.id);
         const override = this.#roomOverride(room.id);
         const sections = resolveRoomLayout(layout, draft.bindings, current, this.#hass.states);
@@ -1318,7 +1337,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     return node('div', { className:'stack' }, [field(title, input), node('small', { textContent:hint }), resetButton]);
   }
 
-  #climatePresetFields(room, config, words) {
+  #climatePresetFields(room, config, words, language) {
     const id = config.entity;
     const setting = 'climate_preset_shortcuts';
     const saved = normalizeClimatePresetShortcut(this.#roomOverride(room.id)[setting]?.[id]);
@@ -1327,12 +1346,13 @@ export class Bayit9StrategyEditor extends HTMLElement {
     const save = (edits, focus) => {
       const next = { ...this.#roomOverride(room.id) };
       const shortcuts = { ...next[setting] };
-      const value = normalizeClimatePresetShortcut({ ...saved, ...edits });
+      const value = normalizeClimatePresetShortcut({ ...normalizeClimatePresetShortcut(shortcuts[id]), ...edits });
       if (value) shortcuts[id] = value;
       else delete shortcuts[id];
       if (Object.keys(shortcuts).length) next[setting] = shortcuts;
       else delete next[setting];
-      this.#setRoomOverride(room.id, next, focus);
+      if (focus) this.#setRoomOverride(room.id, next, focus);
+      else this.#commitRoomOverride(room.id, next);
     };
     const pick = (key, title, none) => {
       const current = saved?.[key] ?? '';
@@ -1345,18 +1365,28 @@ export class Bayit9StrategyEditor extends HTMLElement {
     };
     const fields = [pick('preset', words.climatePresetShortcut, words.climatePresetNone)];
     if (saved) {
-      for (const [key, title, settings] of [
-        ['label', words.climatePresetLabel, { maxLength: 16 }],
-        ['icon', words.climatePresetIcon, { maxLength: 80, pattern: 'mdi:[a-z0-9-]+', placeholder: 'mdi:tune-variant' }],
-      ]) {
-        const control = node('input', { ...settings, value: saved[key] ?? '' });
-        control.dataset.roomFocus = 'climate-preset-' + key;
-        control.addEventListener('change', () => {
-          if (control.checkValidity()) save({ [key]: control.value }, control.dataset.roomFocus);
-          else control.reportValidity();
-        });
-        fields.push(field(title, control));
-      }
+      const label = node('input', { maxLength: 16, value: saved.label ?? '' });
+      const validation = node('p', { className: 'error', hidden: true });
+      validation.setAttribute('role', 'status');
+      label.addEventListener('input', () => { validation.hidden = true; });
+      label.addEventListener('change', () => {
+        if (label.checkValidity()) save({ label: label.value });
+        else {
+          validation.textContent = label.validationMessage;
+          validation.hidden = false;
+        }
+      });
+      const picker = createIconKeyboard({
+        document: this.ownerDocument,
+        locale: language,
+        label: words.climatePresetIcon,
+        value: saved.icon,
+        fallback: 'mdi:tune-variant',
+        resetLabel: words.defaultRoomIcon,
+        onChange: icon => save({ icon }, 'climate-preset-icon'),
+      });
+      picker.trigger.dataset.roomFocus = 'climate-preset-icon';
+      fields.push(field(words.climatePresetLabel, label), validation, picker.element);
       fields.push(pick('highlight_when', words.climatePresetHighlight, words.climatePresetHighlightDefault));
       const shortcutOnly = node('input', { type: 'checkbox', checked: saved.shortcut_only === true });
       shortcutOnly.dataset.roomFocus = 'climate-preset-shortcut-only';
@@ -1366,7 +1396,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     return fields;
   }
 
-  #roomControlIcon(room, device, words, panel = false) {
+  #roomControlIcon(room, device, words, language, panel = false) {
     const { entity, icon, kind } = device;
     const override = this.#roomOverride(room.id);
     const setting = panel ? 'panel_entity_icons' : 'entity_icons';
@@ -1377,69 +1407,31 @@ export class Bayit9StrategyEditor extends HTMLElement {
     const defaultIcon = normalizeRoomIcon(icon) ?? DEVICE_ICONS[kind || entity.split('.')[0]] ?? 'mdi:information-outline';
     const panelIcon = normalizeRoomTemperatureGraphColor(override.room_temperature_graph_colors?.[entity])
       ? 'mdi:thermometer' : normalizeRoomIcon(override.entity_icons?.[entity]);
-    const fallback = (panel && panelIcon) || defaultIcon;
-    const preview = node('ha-icon');
-    preview.setAttribute('icon', saved ?? fallback);
-    preview.setAttribute('aria-hidden', 'true');
-    const save = raw => {
-      if (typeof raw !== 'string') return;
-      const chosen = normalizeRoomIcon(raw);
-      if ((raw.trim() && !chosen) || chosen === saved) return;
-      const next = { ...this.#roomOverride(room.id) };
-      const previous = next[setting];
-      const updated = previous && typeof previous === 'object' && !Array.isArray(previous) ? { ...previous } : {};
-      if (chosen) updated[entity] = chosen;
-      else delete updated[entity];
-      if (Object.keys(updated).length) next[setting] = updated;
-      else delete next[setting];
-      this.#setRoomOverride(room.id, next, focusKey);
-    };
-
-    let input;
-    let labelled;
-    let suggestions;
-    if (customElements.get('ha-icon-picker')) {
-      input = node('ha-icon-picker', { hass: this.#hass, label: controlLabel, value: saved ?? '' });
-      input.setAttribute('aria-label', controlLabel);
-      input.addEventListener('value-changed', event => {
-        if (event.target === input) save(event.detail?.value ?? '');
-      });
-      labelled = input;
-    } else {
-      input = mdiIconInput(saved, 'mdi:ceiling-light');
-      labelled = field(controlLabel, input);
-      const choices = new Set([fallback, ...Object.values(DEVICE_ICONS), ...Object.keys(ROOM_ICONS)]);
-      suggestions = node('datalist', { id: 'bayit9-editor-icons-' + ++nextLabel },
-        [...choices].map(value => option(value, value)));
-      input.setAttribute('list', suggestions.id);
-      input.addEventListener('input', () => preview.setAttribute('icon', normalizeRoomIcon(input.value) ?? saved ?? fallback));
-      const commit = () => {
-        if (input.value.trim() && !normalizeRoomIcon(input.value)) {
-          input.reportValidity();
-          return;
-        }
-        save(input.value);
-      };
-      input.addEventListener('change', commit);
-      input.addEventListener('keydown', event => {
-        if (event.key !== 'Enter' || event.isComposing) return;
-        event.preventDefault();
-        commit();
-      });
-    }
-    input.dataset.roomFocus = focusKey;
-    const fieldRow = node('div', { className: 'room-icon-field' }, [
-      labelled, node('span', { className: 'room-icon-preview' }, [preview]),
-      ...(suggestions ? [suggestions] : []),
-    ]);
-    return saved
-      ? node('div', { className: 'stack' }, [fieldRow, node('div', { className: 'actions' }, [
-        button(resetLabel, () => save('')),
-      ])])
-      : fieldRow;
+    const picker = createIconKeyboard({
+      document: this.ownerDocument,
+      locale: language,
+      label: controlLabel,
+      value: saved,
+      fallback: (panel && panelIcon) || defaultIcon,
+      resetLabel,
+      suggestions: [defaultIcon, ...Object.values(DEVICE_ICONS)],
+      onChange: chosen => {
+        const next = { ...this.#roomOverride(room.id) };
+        const previous = next[setting];
+        if (chosen === normalizeRoomIcon(previous?.[entity])) return;
+        const updated = previous && typeof previous === 'object' && !Array.isArray(previous) ? { ...previous } : {};
+        if (chosen) updated[entity] = chosen;
+        else delete updated[entity];
+        if (Object.keys(updated).length) next[setting] = updated;
+        else delete next[setting];
+        this.#setRoomOverride(room.id, next, focusKey);
+      },
+    });
+    picker.trigger.dataset.roomFocus = focusKey;
+    return picker.element;
   }
 
-  #roomControlDisplay(room, chosen, words) {
+  #roomControlDisplay(room, chosen, words, language) {
     const body = node('div', { className: 'stack' });
     const paint = () => {
       if (body.childElementCount) return;
@@ -1486,7 +1478,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
           showActivity.firstElementChild.dataset.roomFocus = 'room-control-home-activity';
           homeOptions.push(showActivity);
         }
-        const deviceIcon = this.#roomControlIcon(room, device, words);
+        const deviceIcon = this.#roomControlIcon(room, device, words, language);
         const popupName = node('input', {
           value: normalizeRoomControlName(override.device_popup_names?.[id]) || '',
           maxLength: 80,
@@ -1545,11 +1537,11 @@ export class Bayit9StrategyEditor extends HTMLElement {
           if (event.key !== 'Enter' || event.isComposing) return;
           event.preventDefault();
           saveText();
-          if (this.#registryRefreshPending) this.#renderRoomChange('room-control-name');
+          if (this.#registryRefreshPending) this.#renderRoomChange('room-control-name', { keepTextFocus: true });
         });
         fields.replaceChildren(showDevice, ...homeOptions, show, field(words.roomControlName, input), popupNameField, deviceIcon,
           disclosure(words.roomPanelIconOptions, this.#open.roomPanelIcon, open => { this.#open.roomPanelIcon = open; },
-            () => [this.#roomControlIcon(room, device, words, true)]));
+            () => [this.#roomControlIcon(room, device, words, language, true)]));
         if (id.startsWith('sensor.') && supportsRoomTemperatureSource(id, this.#hass.states?.[id]?.attributes)) {
           const selected = normalizeRoomTemperatureGraphColor(override.room_temperature_graph_colors?.[id]);
           const saveGraph = (color, focus) => {
@@ -1598,7 +1590,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
               this.#setRoomOverride(room.id, next, 'room-compact-climate-controls');
             });
           compact.firstElementChild.dataset.roomFocus = 'room-compact-climate-controls';
-          fields.append(power, compact, ...this.#climatePresetFields(room, profile ?? { entity: id }, words));
+          fields.append(power, compact, ...this.#climatePresetFields(room, profile ?? { entity: id }, words, language));
         }
         if (supportsRoomApplianceTile(profile ?? {entity:id})) {
           const appliance = checkbox(words.roomApplianceTile, configuredIds(override.appliance_tile_entities).includes(id), checked => {
@@ -1875,7 +1867,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
       ? new Map(selectableRoomEntities(this.#config, this.#hass).map(entry => [entry.entity, entry])) : undefined;
     const captions = distinctEntityLabels(chosen, id => states[id]?.attributes?.friendly_name || available?.get(id)?.name);
     if (chosen.length) {
-      options.push(this.#roomControlDisplay(room, chosen, words));
+      options.push(this.#roomControlDisplay(room, chosen, words, language));
       const selected = node('select', { multiple: true, size: Math.min(5, Math.max(2, chosen.length)) });
       for (const id of chosen) {
         const item = option(id, captions.get(id));
@@ -2203,15 +2195,15 @@ export class Bayit9StrategyEditor extends HTMLElement {
     return [field(words.roomDeviceSearch, filter), controls, ...membership];
   }
 
-  #customRoomForm(rooms, selection, words) {
-    const name = node('input', { maxLength: 80, value: this.#newRoomName });
+  #customRoomForm(rooms, selection, words, { focused = false } = {}) {
+    const name = node('input', { maxLength: 80, value: this.#newRoomName, dir: 'auto', enterKeyHint: 'done' });
     name.dataset.roomFocus = 'new-room-name';
-    const notice = node('p', { textContent: words.finishNewRoom });
+    const notice = node('p', { textContent: words.finishNewRoom, tabIndex: -1 });
     notice.setAttribute('role', 'status');
     const cancel = button(words.clear, () => {
       this.#newRoomName = '';
-      this.#open.newRoom = false;
-      this.#renderRoomChange('new-room-trigger');
+      if (!focused) this.#open.newRoom = false;
+      this.#renderRoomChange(focused ? 'new-room-name' : 'new-room-trigger');
     });
     const saveHint = node('div', { className: 'stack', hidden: true }, [
       notice, node('div', { className: 'actions' }, [cancel]),
@@ -2232,7 +2224,10 @@ export class Bayit9StrategyEditor extends HTMLElement {
       this.#open.newRoom = false;
       this.#roomEditing = id;
       this.#roomDeviceQuery = '';
-      this.#commitRooms(change, this.#roomContext === 'manage' ? 'room-display:' + id + ':visibility' : 'room-edit');
+      if (focused) this.#roomContext = 'contents';
+      const focus = focused ? 'room-contents' :
+        this.#roomContext === 'manage' ? 'room-display:' + id + ':visibility' : 'room-edit';
+      this.#commitRooms(change, focus);
     });
     add.disabled = !this.#newRoomName.trim();
     name.addEventListener('input', () => {
@@ -2246,14 +2241,16 @@ export class Bayit9StrategyEditor extends HTMLElement {
         if (!add.disabled) add.click();
       }
     });
-    const pane = disclosure(words.createRoom, this.#open.newRoom, open => { this.#open.newRoom = open; },
-      [node('div', { className: 'stack' }, [
-        node('p', { textContent: words.newRoomHint }),
-        node('div', { className: 'room-add' }, [field(words.newRoomName, name), add]),
-        saveHint,
-      ])]);
+    const fields = [
+      node('p', { textContent: words.newRoomHint }),
+      node('div', { className: 'room-add' }, [field(words.newRoomName, name), add]),
+      saveHint,
+    ];
+    const pane = focused ? node('section', { className: 'stack' }, fields) :
+      disclosure(words.createRoom, this.#open.newRoom, open => { this.#open.newRoom = open; },
+        [node('div', { className: 'stack' }, fields)]);
     pane.dataset.newRoomEditor = '';
-    pane.firstElementChild.dataset.roomFocus = 'new-room-trigger';
+    if (!focused) pane.firstElementChild.dataset.roomFocus = 'new-room-trigger';
     return pane;
   }
 
@@ -2393,7 +2390,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
     const hidden = new Set(configuredIds(override.hidden_entities));
     const panelHidden = new Set(configuredIds(override.panel_hidden_entities));
     const items = chosen.map(id => ({
-      id, name: names.get(id), hidden: hidden.has(id),
+      id, name: names.get(id), hidden: hidden.has(id) || panelHidden.has(id),
       secondary: hidden.has(id) ? words.hiddenInRoom : panelHidden.has(id) ? words.hiddenInRoomPanel : '',
     }));
     const changeOrder = (ordered, focusKey) => {
@@ -2424,7 +2421,13 @@ export class Bayit9StrategyEditor extends HTMLElement {
       toggle: (id, hide, focusKey) => {
         const next = { ...this.#roomOverride(room.id) };
         if (hide) hidden.add(id);
-        else hidden.delete(id);
+        else {
+          hidden.delete(id);
+          if (panelHidden.delete(id)) {
+            if (panelHidden.size) next.panel_hidden_entities = [...panelHidden];
+            else delete next.panel_hidden_entities;
+          }
+        }
         if (hidden.size) next.hidden_entities = [...hidden];
         else delete next.hidden_entities;
         const leavesList = (view.visibility === 'visible' && hide) || (view.visibility === 'hidden' && !hide);
@@ -2619,7 +2622,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
       input.addEventListener('keydown', event => {
         if (event.key === 'Enter' && !event.isComposing) {
           event.preventDefault();
-          if (saveName() || this.#registryRefreshPending) this.#renderRoomChange('room-name');
+          if (saveName() || this.#registryRefreshPending) this.#renderRoomChange('room-name', { keepTextFocus: true });
         }
       });
       titleBreak.addEventListener('change', () => {
@@ -3156,13 +3159,13 @@ export class Bayit9StrategyEditor extends HTMLElement {
       if (nextLevelId && profile.level_preselect_entity !== nextLevelId) {
         error.textContent = words.levelPreselectError;
         error.hidden = false;
-        levelSteps.focus();
+        focusSetting(levelSteps);
         return;
       }
       if (presetValues?.length && profile.timed?.presets?.length !== new Set(presetValues).size) {
         error.textContent = words.presetError;
         error.hidden = false;
-        presets.focus();
+        focusSetting(presets);
         return;
       }
       const index = current.entity ? latest.findIndex(item => item?.entity === current.entity) : -1;
@@ -3264,7 +3267,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
       const controls = [...panel.querySelectorAll('[data-effect-focus], [data-room-focus]')];
       const control = controls.find(item =>
         !item.disabled && (item.dataset.effectFocus === key || item.dataset.roomFocus === key));
-      control?.focus({ preventScroll: true });
+      focusSetting(control);
     };
     const mark = (control, key) => {
       control.dataset.effectFocus = key;
@@ -3548,7 +3551,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
                 ? { ...liveGroup, effects: [...liveGroup.effects, { effect }] } : entry));
             } else {
               const title = name.value.trim();
-              if (!title) return name.focus();
+              if (!title) return focusSetting(name);
               this.#lightEffectGroup = groups.length;
               setGroups([...groups, { title, effects: [{ effect }] }]);
             }
@@ -3596,14 +3599,26 @@ export class Bayit9StrategyEditor extends HTMLElement {
           maxLength:512, dir:'ltr', required:true });
         const preview = node('input', { value:record?.preview ?? '', placeholder:'/local/wallpapers/preview.webp',
           maxLength:512, dir:'ltr' });
-        for (const input of [name, path, preview]) input.addEventListener('input', () => input.setCustomValidity(''));
+        const validation = node('p', { className: 'error', hidden: true, tabIndex: -1 });
+        validation.setAttribute('role', 'status');
+        const inputs = [name, path, preview];
+        for (const input of inputs) input.addEventListener('input', () => {
+          input.setCustomValidity('');
+          validation.hidden = true;
+        });
         const save = button(record ? words.updateWallpaper : words.addWallpaper, () => {
           for (const item of [path, preview]) {
             const value = item.value.trim();
             if ((item.required || value) && !normalizeSharedWallpaperPath(value)) item.setCustomValidity(words.invalidWallpaperPath);
           }
           if (!name.value.trim()) name.setCustomValidity(words.wallpaperName);
-          if (![name, path, preview].every(input => input.reportValidity())) return;
+          const invalid = inputs.find(input => !input.checkValidity());
+          if (invalid) {
+            validation.textContent = invalid.validationMessage;
+            validation.hidden = false;
+            focusSetting(validation);
+            return;
+          }
           const random = record ? null : crypto.getRandomValues(new Uint32Array(2));
           const id = record?.id ?? 'shared-' + Array.from(random, value => value.toString(36)).join('-');
           const [photo] = normalizeSharedWallpapers([{ id, name:name.value, path:path.value.trim(), preview:preview.value.trim() }]);
@@ -3627,7 +3642,7 @@ export class Bayit9StrategyEditor extends HTMLElement {
           render(true);
         }));
         panel.replaceChildren(field(words.sharedWallpaperItem, picker), field(words.wallpaperName, name),
-          field(words.wallpaperPath, path), field(words.wallpaperPreview, preview), actions);
+          field(words.wallpaperPath, path), field(words.wallpaperPreview, preview), validation, actions);
         if (focusChoice) focus(picker);
       };
       render();
@@ -3858,30 +3873,57 @@ export class Bayit9StrategyEditor extends HTMLElement {
       field(words.popupLinkDestination, target), closeField, node('div', { className:'actions' }, [apply, remove]), error])];
   }
 
+  #toolbarEditor(words, language, target) {
+    const editor = buildToolbarEditor({
+      config:this.#config, hass:this.#hass, locale:language, viewState:this.#toolbarView, target,
+      onChange:value => this.#commit({ toolbar:value }),
+      onOverridesChange:value => this.#commit({ toolbar_overrides:value }),
+    });
+    if (target) return editor;
+    return node('div', { className:'stack' }, [
+      disclosure(words.popupLinks, this.#open.popupLinks, open => { this.#open.popupLinks = open; },
+        () => this.#popupLinksPanel(words, language)),
+      editor,
+    ]);
+  }
+
   render() {
     if (!this.isConnected) return;
     this.#registryRefreshPending = false;
     this.#editedSectionHeading = undefined;
     const language = languageFor(this.#config.locale, this.#hass);
     const words = WORDS[language];
+    if (this.#toolbarContext) {
+      const { target } = this.#toolbarContext;
+      const form = node('form', { dir:language === 'he' ? 'rtl' : 'ltr', tabIndex:-1 },
+        [this.#toolbarEditor(words, language, target)]);
+      form.dataset.toolbarContext = target ? 'panel' : 'full';
+      form.addEventListener('submit', event => event.preventDefault());
+      this.shadowRoot.replaceChildren(node('style', { textContent: CSS + GLASS_EDITOR_CSS + iconKeyboardStyles + COMPACT_EDITOR_CSS }), form);
+      return;
+    }
     if (this.#roomContext) {
       const areas = dashboardRoomOptions(this.#config, this.#hass, { includeUnassigned: true });
       const room = areas.find(item => item.id === this.#roomEditing);
       const children = this.#roomContext === 'manage' ? this.#roomsPanel(words, language, { managementOnly: true }) :
         this.#roomContext === 'templates' ? [this.#roomTemplatesPanel(words, language, this.#roomEditing, { heading: true })] :
+          this.#roomContext === 'create' ? [this.#customRoomForm(areas, selectedRoomIds(this.#config), words, { focused: true })] :
           room ? [this.#roomContentsPanel(room, words, language, { withAdd: true, areas })] :
             [node('p', { textContent: words.noRooms })];
       const form = node('form', { dir: language === 'he' ? 'rtl' : 'ltr' }, children);
       form.addEventListener('submit', event => event.preventDefault());
-      this.shadowRoot.replaceChildren(node('style', { textContent: CSS + ROOM_CSS + GLASS_EDITOR_CSS }), form);
+      this.shadowRoot.replaceChildren(node('style', { textContent: CSS + ROOM_CSS + GLASS_EDITOR_CSS + iconKeyboardStyles + COMPACT_EDITOR_CSS }), form);
       return;
     }
-    const title = node('input', { value: this.#config.title ?? '', maxLength: 80 });
-    title.addEventListener('change', () => this.#commit({ title: title.value.trim() }));
-
-    const locale = select([['auto', words.automatic], ['en', 'English'], ['he', 'עברית']], this.#config.locale ?? 'auto');
-    locale.addEventListener('change', () => { this.#commit({ locale: locale.value }); this.render(); });
-
+    const general = () => {
+      const title = node('input', { value: this.#config.title ?? '', maxLength: 80 });
+      title.addEventListener('change', () => this.#commit({ title: title.value.trim() }));
+      const locale = select([['auto', words.automatic], ['en', 'English'], ['he', 'עברית']], this.#config.locale ?? 'auto');
+      locale.addEventListener('change', () => { this.#commit({ locale: locale.value }); this.render(); });
+      const localeField = field(words.language, locale);
+      localeField.classList.add('setup-index-language');
+      return [node('div', { className: 'setup-index-fields' }, [field(words.title, title), localeField])];
+    };
     const appearance = (label, key, options, fallback) => {
       const input = select(options, this.#config[key] ?? fallback);
       input.addEventListener('change', () => this.#commit({ [key]: input.value }));
@@ -3900,52 +3942,57 @@ export class Bayit9StrategyEditor extends HTMLElement {
     if (this.#open.lightEffects) showLightEffects();
     const profilePane = pane(words.profiles, 'profiles', () => this.#profilePane(words));
     profilePane.dataset.profileEditor = '';
-    const form = node('form', { dir: language === 'he' ? 'rtl' : 'ltr' }, [
-      field(words.title, title), field(words.language, locale),
-      pane(words.areas, 'rooms', () => this.#roomsPanel(words, language)),
-      pane(words.appearance, 'appearance', () =>
-        [node('div', { className: 'stack' }, [
-          ...this.#wallpaperPanel(words, language),
-          appearance(words.layout, 'layout', [['classic', words.classic], ['header', words.header]], 'classic'),
-          appearance(words.shape, 'shape', [['soft', words.soft], ['circle', words.circle], ['square', words.square]], 'soft'),
-          checkbox(words.wideAlignment, this.#config.wide_alignment === 'left',
-            enabled => this.#commit({wide_alignment:enabled ? 'left' : undefined})),
-          checkbox(words.appearanceSync, this.#config.appearance_sync === true,
-            value => this.#commit({appearance_sync:value})),
-          pane(words.appearanceHelpers, 'appearanceHelpers', () => this.#appearanceHelpersPanel(words, language)),
-          checkbox(words.fullscreen, this.#config.fullscreen === true, value => this.#commit({fullscreen:value})),
-        ])]),
-      pane(words.toolbar, 'toolbar', () => [node('div', { className:'stack' }, [
-        pane(words.popupLinks, 'popupLinks', () => this.#popupLinksPanel(words, language)),
-        buildToolbarEditor({ config:this.#config, hass:this.#hass, locale:language, viewState:this.#toolbarView,
-          onChange:value=>this.#commit({toolbar:value}),
+    const category = (name, panes) => node('section', { className: 'setup-category' }, [
+      node('h3', { className: 'setup-category-heading', textContent: name }),
+      node('div', { className: 'setup-index-menu' }, panes),
+    ]);
+    const form = node('form', { className: 'setup-index', dir: language === 'he' ? 'rtl' : 'ltr' }, [
+      category(words.setupRoomsAndDevices, [
+        pane(words.areas, 'rooms', () => this.#roomsPanel(words, language)),
+        pane(words.shortcuts, 'shortcuts', () =>
+          [node('div', { className: 'stack' }, this.#shortcutPanel(words, language))]),
+        pane(words.devices, 'devices', () => {
+          const options = entityOptions(this.#hass);
+          return [this.#entityMulti(words.hidden, 'hidden_entities', words, options),
+            this.#entityMulti(words.included, 'included_entities', words, options)];
         }),
-      ])]),
-      pane(words.devices, 'devices', () => {
-        const options = entityOptions(this.#hass);
-        return [this.#entityMulti(words.hidden, 'hidden_entities', words, options),
-          this.#entityMulti(words.included, 'included_entities', words, options)];
-      }),
-      pane(words.overview, 'overview', () => {
-        const rooms = discoverRooms(this.#config, this.#hass, language);
-        const options = rooms.flatMap(room =>
-          room.entities.map(device => [device.entity, (device.name || device.entity) + ' · ' + room.name]));
-        return [node('p', { textContent: words.overviewHint }), this.#entityMulti(words.overviewDevices, 'overview_entities', words, options)];
-      }),
-      pane(words.shortcuts, 'shortcuts', () =>
-        [node('div', { className: 'stack' }, this.#shortcutPanel(words, language))]),
-      disclosure(words.lightEffects, this.#open.lightEffects, open => {
-        this.#open.lightEffects = open;
-        if (open) showLightEffects();
-        else {
-          lightEffects.replaceChildren();
-          this.#refreshLightEffects = undefined;
-          this.#scriptRegistry.dispose();
-        }
-      }, [lightEffects]),
-      profilePane,
+      ]),
+      category(words.setupDashboard, [
+        pane(words.setupGeneral, 'general', general),
+        pane(words.appearance, 'appearance', () =>
+          [node('div', { className: 'stack' }, [
+            ...this.#wallpaperPanel(words, language),
+            appearance(words.layout, 'layout', [['classic', words.classic], ['header', words.header]], 'classic'),
+            appearance(words.shape, 'shape', [['soft', words.soft], ['circle', words.circle], ['square', words.square]], 'soft'),
+            checkbox(words.wideAlignment, this.#config.wide_alignment === 'left',
+              enabled => this.#commit({wide_alignment:enabled ? 'left' : undefined})),
+            checkbox(words.appearanceSync, this.#config.appearance_sync === true,
+              value => this.#commit({appearance_sync:value})),
+            pane(words.appearanceHelpers, 'appearanceHelpers', () => this.#appearanceHelpersPanel(words, language)),
+            checkbox(words.fullscreen, this.#config.fullscreen === true, value => this.#commit({fullscreen:value})),
+          ])]),
+        pane(words.toolbar, 'toolbar', () => [this.#toolbarEditor(words, language)]),
+        pane(words.overview, 'overview', () => {
+          const rooms = discoverRooms(this.#config, this.#hass, language);
+          const options = rooms.flatMap(room =>
+            room.entities.map(device => [device.entity, (device.name || device.entity) + ' · ' + room.name]));
+          return [node('p', { textContent: words.overviewHint }), this.#entityMulti(words.overviewDevices, 'overview_entities', words, options)];
+        }),
+      ]),
+      category(words.setupAdvancedControls, [
+        disclosure(words.lightEffects, this.#open.lightEffects, open => {
+          this.#open.lightEffects = open;
+          if (open) showLightEffects();
+          else {
+            lightEffects.replaceChildren();
+            this.#refreshLightEffects = undefined;
+            this.#scriptRegistry.dispose();
+          }
+        }, [lightEffects]),
+        profilePane,
+      ]),
     ]);
     form.addEventListener('submit', event => event.preventDefault());
-    this.shadowRoot.replaceChildren(node('style', { textContent: CSS + ROOM_CSS + GLASS_EDITOR_CSS }), form);
+    this.shadowRoot.replaceChildren(node('style', { textContent: CSS + ROOM_CSS + GLASS_EDITOR_CSS + SETUP_INDEX_CSS + iconKeyboardStyles + COMPACT_EDITOR_CSS }), form);
   }
 }

@@ -30,7 +30,12 @@ jobs:
         run: npm test
       - name: Check the committed bundle
         if: ${{ !cancelled() && steps.node_dependencies.outcome == 'success' }}
-        run: npm run check:dist
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            npm run check:dist -- --release-tag="$GITHUB_REF_NAME"
+          else
+            npm run check:dist
+          fi
 
   heating:
     name: Heating kit

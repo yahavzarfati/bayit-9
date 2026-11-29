@@ -321,7 +321,7 @@ let holdSetupSave = false;
 let finishSetupSave;
 const finishScriptRegistryReads = [];
 const hass = {
-  user: { is_admin: query.has('configuration') && !query.has('member') },
+  user: { id:query.get('setup-account') ?? undefined, is_admin: query.has('configuration') && !query.has('member') },
   ...(query.has('with-energy-dashboard') && {panels:{energy:{}}}),
   locale: { language: new URL(location.href).searchParams.get('locale') || 'en' },
   ...(query.has('sun-horizon') && { config: { time_zone:'Asia/Tokyo' } }),
@@ -972,6 +972,7 @@ if (query.has('toolbar-panels')) {
       animation.playState === 'running' || animation.pending));
     card.dataset.nativeType = configuration.type;
     card.dataset.tapAction = configuration.tap_action?.action;
+    if (configuration.icon) card.dataset.configuredIcon = configuration.icon;
     if (configuration.graph) card.dataset.graphHours = configuration.hours_to_show;
     if (intrinsicSensor) {
       const shadow = card.attachShadow({mode:'open'});
@@ -1191,6 +1192,9 @@ const selected = query.has('configuration') ? rendererStrategy(stored().strategy
   ...(query.has('boiler-quick-test') && {profiles:[{entity:'switch.demo_quick_boiler',kind:'boiler',
     timed:{simple_timer_entity:'sensor.demo_boiler_runtime'}}]}),
   ...(linkedPanels && { popup_aliases: { '#legacy-media-panel': '#panel/media-panel' } }),
+  ...(query.has('room-native-graph-icon') && { room_overrides: { studio: {
+    panel_entity_icons:{ 'sensor.demo_studio_temperature':'mdi:thermometer-lines' },
+  } } }),
   ...(query.has('room-link') && { room_overrides: { studio: {
     entities:['light.demo_lamp','media_player.demo_tv','vacuum.demo_robot',
       ...(query.has('appliance-tile-test') ? ['switch.demo_oven','switch.demo_cooktop','switch.demo_appliance_boiler'] : []),
@@ -1386,6 +1390,12 @@ if (query.has('room-media-registry-icon')) {
 }
 if (query.has('room-media-config-icon')) {
   selected.room_overrides.studio.entity_icons = { 'media_player.demo_tv':'mdi:projector-screen' };
+}
+if (query.has('discrete-fan-speed')) {
+  states['fan.fixture_three_speeds'] = { state:'off', attributes:{
+    friendly_name:'Three-speed fan', supported_features:49, percentage:66, percentage_step:100 / 3,
+  } };
+  hass.entities['fan.fixture_three_speeds'] = { area_id:'studio' };
 }
 const config = Strategy.generate(selected, query.has('empty') ? { ...hass, areas: {}, states: {} } : hass);
 const cardConfig = { ...config.views[0].cards[0],
@@ -1884,9 +1894,9 @@ async function assertPopupScrollMemory(browser) {
 
 async function assertAppearanceHelperEditor(browser) {
   const labels = {
-    en:{ appearance:'Appearance', section:'Household appearance helpers', setting:'Setting to share',
+    en:{ appearance:'Shared appearance settings', section:'Household appearance helpers', setting:'Setting to share',
       helper:'Input select helper', photos:'Shared photos', photo:'Shared wallpaper', remove:'Remove photo' },
-    he:{ appearance:'מראה', section:'עזרים למראה משותף', setting:'הגדרה לשיתוף',
+    he:{ appearance:'הגדרות מראה משותפות', section:'עזרים למראה משותף', setting:'הגדרה לשיתוף',
       helper:'עזר לבחירת אפשרות', photos:'תמונות משותפות', photo:'רקע משותף', remove:'הסרת תמונה' },
   };
   const wallpaper = 'input_select.fixture_wallpaper';
@@ -1983,15 +1993,29 @@ async function assertHomeToolbarFit(browser) {
           const {left,right,top,bottom,width,height} = element.getBoundingClientRect();
           return {left,right,top,bottom,width,height};
         };
-        const buttons = [...node.querySelectorAll('.chrome-button:not([hidden])')].map(bounds);
-        return { rail:bounds(node), buttons, horizontalOverflow:node.scrollWidth - node.clientWidth };
+        const buttons = [...node.querySelectorAll('.chrome-button:not([hidden])')].map(button => ({
+          ...bounds(button), role:button.dataset.role,
+        }));
+        return { rail:bounds(node), buttons, horizontalOverflow:node.scrollWidth - node.clientWidth,
+          scrollable:getComputedStyle(node).overflowX === 'auto', documentOverflow:document.documentElement.scrollWidth > window.innerWidth };
       });
       const assertFit = async (controls, width) => {
-        const {rail:row,buttons,horizontalOverflow} = await geometry();
+        const {rail:row,buttons,horizontalOverflow,scrollable,documentOverflow} = await geometry();
         assert.equal(buttons.length,controls);
-        assert.equal(horizontalOverflow,0);
-        assert.ok(buttons.every(button => button.width >= 44 && button.height >= 44 &&
-          button.left >= row.left - .1 && button.right <= row.right + .1));
+        assert.equal(documentOverflow,false);
+        assert.equal(buttons.filter(button => button.role === 'screens').length,1);
+        assert.ok(buttons.every(button => button.width >= 44 && button.height >= 44));
+        if (horizontalOverflow) {
+          assert.ok(controls > 6 && scrollable);
+          for (const role of ['screens','settings']) {
+            await rail.locator('[data-role=' + role + ']').scrollIntoViewIfNeeded();
+            const current = await geometry();
+            const button = current.buttons.find(item => item.role === role);
+            assert.ok(button.left >= current.rail.left - 1 && button.right <= current.rail.right + 1);
+          }
+          return;
+        }
+        assert.ok(buttons.every(button => button.left >= row.left - .1 && button.right <= row.right + .1));
         if (controls !== 6) return;
         assert.ok(buttons.every((button,index) => button.top === buttons[0].top &&
           (!index || button.left - buttons[index - 1].right >= 3.9)));
@@ -2004,19 +2028,19 @@ async function assertHomeToolbarFit(browser) {
       };
       for (const width of [320,375,391]) {
         await page.setViewportSize({width,height:844});
-        await assertFit(6,width);
+        await assertFit(7,width);
       }
       await page.setViewportSize({width:320,height:844});
       await page.evaluate(() => {
         const toolbar = window.bayitTest.config.views[0].cards[0].toolbar;
         window.bayitTest.reviseStrategy({}, {toolbar:toolbar.filter(item => item.kind !== 'security')});
       });
-      await assertFit(5,320);
+      await assertFit(6,320);
       await page.evaluate(() => {
         const toolbar = window.bayitTest.config.views[0].cards[0].toolbar;
         window.bayitTest.reviseStrategy({}, {toolbar:[...toolbar,{kind:'link',id:'fixture-link',path:'/config'}]});
       });
-      await assertFit(7,320);
+      await assertFit(8,320);
       assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.domain)), []);
     } finally {
       await page.close();
@@ -2106,22 +2130,43 @@ async function assertAppearanceGalleryLayout(browser) {
         });
         assert.deepEqual(rail,{oneRow:true,overflows:true,direction:locale === 'he' ? 'rtl' : 'ltr'});
       }
-      await category('light').press('Tab');
-      const lastFocused = await category('personal').evaluate(button => {
+      // Returning from an appearance save can restore focus without browser auto-scrolling.
+      const last = category('personal');
+      await last.evaluate(button => {
+        button.parentElement.scrollLeft = 0;
+        button.focus({preventScroll:true});
+      });
+      const focusBounds = button => {
         const box = button.getBoundingClientRect();
         const rail = button.parentElement.getBoundingClientRect();
         return {active:button.getRootNode().activeElement?.dataset.wallpaperCategory,
           left:box.left - rail.left,right:rail.right - box.right};
-      });
+      };
+      const restored = await last.evaluate(focusBounds);
+      assert.ok(restored.active === 'personal' && restored.left >= -1 && restored.right >= -1,JSON.stringify({locale,restored}));
+      await category('light').press('Tab');
+      const lastFocused = await last.evaluate(focusBounds);
       assert.ok(lastFocused.active === 'personal' && lastFocused.left >= -1 && lastFocused.right >= -1,JSON.stringify({locale,lastFocused}));
       await category('personal').press('Enter');
       await gallery.locator('input[type=file]').waitFor({state:'attached'});
       await category('nature').press('Enter');
       assert.equal(await options.count(),6);
       assert.equal(await category('nature').getAttribute('aria-pressed'),'true');
+      await page.setViewportSize({width:320,height:520});
+      await page.waitForFunction(() => document.querySelector('bayit-dashboard').shadowRoot
+        .querySelector('dialog.modal').style.getPropertyValue('--bayit-popup-view-bottom') === '520px');
       await more.press('Enter');
       assert.equal(await more.getAttribute('aria-expanded'),'true');
       assert.ok(await options.count() > 6);
+      const revealed = await dialog.evaluate(async dialog => {
+        await new Promise(requestAnimationFrame);
+        const active = dialog.getRootNode().activeElement;
+        const body = dialog.querySelector('.modal-body').getBoundingClientRect();
+        const box = active?.getBoundingClientRect();
+        return {choice:active?.dataset.wallpaperChoice, top:box?.top - body.top, bottom:body.bottom - box?.bottom};
+      });
+      assert.ok(revealed.choice && revealed.top >= -1 && revealed.bottom >= -1, JSON.stringify(revealed));
+      await page.setViewportSize({width:391,height:844});
       await selection('jade').press('Enter');
       await page.locator('.shell[data-background=jade]').waitFor();
       await more.press('Enter');
@@ -2705,155 +2750,102 @@ async function assertNativeRoomLightHold(browser) {
   }
 }
 
+const iconKeyboardPanel = trigger => trigger.locator('xpath=..').locator('.bayit-icon-panel');
+const iconKeyboardPreview = trigger => trigger.locator('.bayit-icon-preview ha-icon');
+
+async function chooseVisualIcon(trigger, icon, category) {
+  await trigger.tap();
+  const panel = iconKeyboardPanel(trigger);
+  await panel.waitFor();
+  assert.equal(await panel.locator('input, select, textarea, [contenteditable=true]').count(), 0,
+    'Icon choices are displayed as controls instead of editable names');
+  if (category) await panel.locator('.bayit-icon-category[data-icon-category="' + category + '"]').tap();
+  const choice = icon ? panel.locator('.bayit-icon-option[data-icon-choice="' + icon + '"]')
+    : panel.locator('.bayit-icon-reset');
+  await choice.tap();
+  await panel.waitFor({ state:'hidden' });
+}
+
 async function assertRoomDeviceIcons(browser) {
-  for (const nativePicker of [false, true]) {
-    const page = await browser.newPage({ viewport: { width: 320, height: 780 }, hasTouch: true, reducedMotion: 'reduce' });
-    try {
-      if (nativePicker) {
-        await page.addInitScript(() => {
-          document.addEventListener('DOMContentLoaded', () => {
-            const theme = document.createElement('style');
-            theme.textContent = 'html { --primary-text-color: #141414; --secondary-text-color: #404040;' +
-              '--ha-color-text-secondary: var(--secondary-text-color); --ha-color-neutral-60: #595959;' +
-              '--wa-form-control-value-color: var(--primary-text-color);' +
-              '--wa-form-control-placeholder-color: var(--ha-color-text-secondary);' +
-              '--wa-color-neutral-on-normal: var(--ha-color-text-secondary);' +
-              '--wa-color-neutral-on-quiet: var(--ha-color-text-secondary); }';
-            document.head.append(theme);
-          }, { once: true });
-          customElements.define('ha-icon-picker', class extends HTMLElement {
-            constructor() {
-              super();
-              let root = this.attachShadow({ mode: 'open' });
-              for (const tag of ['ha-generic-picker', 'ha-bottom-sheet', 'ha-picker-combo-box', 'ha-input-search']) {
-                const child = document.createElement(tag);
-                root.append(child);
-                root = child.attachShadow({ mode: 'open' });
-              }
-              root.innerHTML = '<style>wa-input::part(input)::placeholder { color: var(--ha-color-neutral-60); }</style>' +
-                '<wa-input><ha-svg-icon slot="start"></ha-svg-icon></wa-input>';
-              root.querySelector('wa-input').attachShadow({ mode: 'open' }).innerHTML =
-                '<style>.text-field { color: var(--wa-form-control-value-color); background: var(--card-background-color); }' +
-                '.control { color: inherit; } .control::placeholder { color: var(--wa-form-control-placeholder-color); }' +
-                '.clear { color: var(--wa-color-neutral-on-normal); }</style>' +
-                '<div class="text-field"><slot name="start"></slot><input class="control" part="input" ' +
-                'placeholder="Search | Add custom item"><button class="clear" type="button">Clear</button></div>';
-            }
-          });
-        });
-      }
-      await page.goto(base + '/fixture-home/home?configuration&room-control-names');
-      const editor = page.getByRole('dialog', { name: 'Customize home', exact: true });
-      const open = async () => {
-        await page.getByRole('button', { name: 'Appearance', exact: true }).tap();
-        await page.getByRole('button', { name: 'Customize home', exact: true }).tap();
-        await editor.getByText('Rooms', { exact: true }).tap();
-        await editor.getByLabel('Room to customize', { exact: true }).selectOption('studio');
-        await editor.getByText('Device display', { exact: true }).tap();
-        await editor.getByLabel('Device to customize', { exact: true }).selectOption('light.demo_lamp');
-      };
-      const save = async () => {
-        await editor.getByRole('button', { name: 'Save dashboard', exact: true }).tap();
-        await editor.waitFor({ state: 'hidden' });
-        await page.waitForURL(url => url.hash === '');
-      };
-      const input = nativePicker ? editor.locator('ha-icon-picker[aria-label="Icon in this room"]')
-        : editor.getByLabel('Icon in this room', { exact: true });
-      const icon = 'mdi:ceiling-light';
-      const preview = editor.locator('.room-icon-preview ha-icon');
-      const reset = editor.getByRole('button', { name: 'Use default icon', exact: true });
-      const storedOverride = () => page.evaluate(() => {
-        const { studio, bayit_room_den: den } = JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy.room_overrides;
-        return { studio: studio.entity_icons ?? null, den: den.entity_icons ?? null };
-      });
-      const waitForHomeIcon = (room, expected) => page.locator('.room[data-room="' + room +
-        '"] .quick-button[data-entity="light.demo_lamp"] ha-icon[icon="' + expected + '"]').waitFor({ state: 'attached' });
+  const page = await browser.newPage({ viewport:{width:320,height:780}, hasTouch:true, reducedMotion:'reduce' });
+  try {
+    // Even if Home Assistant has loaded its native text picker, this editor uses the visual keyboard.
+    await page.addInitScript(() => customElements.define('ha-icon-picker', class extends HTMLElement {}));
+    await page.goto(base + '/fixture-home/home?configuration&room-control-names');
+    const editor = page.getByRole('dialog', { name:'Customize home', exact:true });
+    const trigger = editor.getByRole('button', { name:'Icon in this room', exact:true });
+    const icon = 'mdi:ceiling-light';
+    const fallback = 'mdi:lightbulb-outline';
+    const open = async () => {
+      await page.getByRole('button', { name:'Appearance', exact:true }).tap();
+      await page.getByRole('button', { name:'Customize home', exact:true }).tap();
+      await editor.getByText('Rooms', { exact:true }).tap();
+      await editor.getByLabel('Room to customize', { exact:true }).selectOption('studio');
+      await editor.getByText('Device display', { exact:true }).tap();
+      await editor.getByLabel('Device to customize', { exact:true }).selectOption('light.demo_lamp');
+    };
+    const save = async () => {
+      await editor.getByRole('button', { name:'Save dashboard', exact:true }).tap();
+      await editor.waitFor({ state:'hidden' });
+      await page.waitForURL(url => url.hash === '');
+    };
+    const storedOverride = () => page.evaluate(() => {
+      const { studio, bayit_room_den: den } = JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy.room_overrides;
+      return { studio:studio.entity_icons ?? null, den:den.entity_icons ?? null };
+    });
+    const waitForHomeIcon = (room, expected) => page.locator('.room[data-room="' + room +
+      '"] .quick-button[data-entity="light.demo_lamp"] ha-icon[icon="' + expected + '"]').waitFor({ state:'attached' });
 
-      await open();
-      assert.equal(await preview.last().getAttribute('icon'), 'mdi:lightbulb-outline');
-      if (nativePicker) {
-        const colors = await input.evaluate(element => {
-          const style = getComputedStyle(element);
-          return {
-            selection: style.getPropertyValue('--ha-color-fill-primary-quiet-resting'),
-            input: style.getPropertyValue('--ha-color-on-surface-default').trim(),
-            text: style.getPropertyValue('--primary-text-color').trim(),
-          };
-        });
-        assert.match(colors.selection, /color-mix/);
-        assert.ok(colors.input);
-        assert.equal(colors.input, colors.text);
-        const search = input.getByPlaceholder('Search | Add custom item');
-        await search.fill('mdi:light-recessed');
-        for (const [ink, muted, surface, expected] of [
-          ['#fff', '#ccc', '#282828', ['rgb(255, 255, 255)', 'rgb(204, 204, 204)', 'rgb(40, 40, 40)']],
-          ['#161616', '#434343', '#f2f2f2', ['rgb(22, 22, 22)', 'rgb(67, 67, 67)', 'rgb(242, 242, 242)']],
-        ]) {
-          await input.evaluate((picker, palette) => {
-            const editor = picker.getRootNode().host;
-            editor.style.setProperty('--ink', palette.ink);
-            editor.style.setProperty('--secondary', palette.muted);
-            editor.style.setProperty('--surface', palette.surface);
-          }, { ink, muted, surface });
-          const [foreground, secondary, background] = expected;
-          const { placeholder, placeholderTokens, ...actual } = await search.evaluate(control => {
-            const box = control.parentElement;
-            const style = getComputedStyle(box);
-            const text = control.value;
-            control.value = '';
-            const placeholder = getComputedStyle(control, '::placeholder').color;
-            control.value = text;
-            return {
-              value: getComputedStyle(control).color,
-              field: style.color,
-              background: style.backgroundColor,
-              placeholder,
-              placeholderTokens: ['--ha-color-neutral-60', '--wa-form-control-placeholder-color']
-                .map(token => style.getPropertyValue(token).trim()),
-              search: getComputedStyle(box.querySelector('slot').assignedElements()[0]).color,
-              clear: getComputedStyle(box.querySelector('.clear')).color,
-            };
-          });
-          assert.deepEqual(actual, {
-            value: foreground, field: foreground, background, search: foreground, clear: secondary,
-          });
-          assert.deepEqual(placeholderTokens, [muted, muted]);
-          // WebKit can report the inherited value color from getComputedStyle on this pseudo-element.
-          assert.ok([secondary, foreground].includes(placeholder));
-        }
-        await input.evaluate((element, value) => element.dispatchEvent(new CustomEvent('value-changed', { detail: { value } })), icon);
-      } else {
-        await input.fill('invalid-icon-prefix');
-        await input.press('Enter');
-        assert.equal(await input.evaluate(element => element.checkValidity()), false);
-        assert.equal(await reset.count(), 0);
-        await input.fill(icon);
-        assert.equal(await preview.last().getAttribute('icon'), icon);
-        await input.press('Enter');
-      }
-      await reset.waitFor();
-      await save();
-      assert.deepEqual(await storedOverride(), { studio: { 'light.demo_lamp': icon }, den: null });
-      await waitForHomeIcon('studio', icon);
-      await waitForHomeIcon('bayit_room_den', 'mdi:lightbulb-outline');
-      await page.getByRole('button', { name: 'Studio', exact: true }).tap();
-      const room = page.getByRole('dialog', { name: 'Studio', exact: true });
-      await room.locator('[data-entity="light.demo_lamp"] .device-icon[icon="' + icon + '"]').waitFor();
-      await room.getByRole('button', { name: 'Close', exact: true }).tap();
-      await room.waitFor({ state: 'hidden' });
+    await open();
+    assert.equal(await editor.locator('ha-icon-picker').count(), 0);
+    assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), fallback);
+    await chooseVisualIcon(trigger, icon, 'lighting');
+    assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), icon);
+    assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.type === 'lovelace/config/save')), []);
+    await save();
+    assert.deepEqual(await storedOverride(), { studio:{ 'light.demo_lamp':icon }, den:null });
+    await waitForHomeIcon('studio', icon);
+    await waitForHomeIcon('bayit_room_den', fallback);
+    await page.getByRole('button', { name:'Studio', exact:true }).tap();
+    const room = page.getByRole('dialog', { name:'Studio', exact:true });
+    await room.locator('[data-entity="light.demo_lamp"] .device-icon[icon="' + icon + '"]').waitFor();
+    await room.getByRole('button', { name:'Close', exact:true }).tap();
+    await room.waitFor({ state:'hidden' });
 
-      await open();
-      assert.equal(await input.evaluate(element => element.value), icon);
-      await reset.tap();
-      assert.equal(await input.evaluate(element => element.value), '');
-      assert.equal(await preview.last().getAttribute('icon'), 'mdi:lightbulb-outline');
-      await save();
-      assert.deepEqual(await storedOverride(), { studio: null, den: null });
-      await waitForHomeIcon('studio', 'mdi:lightbulb-outline');
-      assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.domain)), []);
-    } finally {
-      await page.close();
-    }
+    await open();
+    assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), icon);
+    await chooseVisualIcon(trigger);
+    assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), fallback);
+    await save();
+    assert.deepEqual(await storedOverride(), { studio:null, den:null });
+    await waitForHomeIcon('studio', fallback);
+    assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.domain)), []);
+
+    await page.evaluate(() => sessionStorage.setItem('bayit9-browser-fixture', JSON.stringify({
+      strategy:{
+        type:'custom:bayit-9', area_ids:['studio'],
+        room_overrides:{
+          studio:{
+            entities:['light.demo_lamp', 'climate.demo_air'],
+            climate_preset_shortcuts:{ 'climate.demo_air':{ preset:'none', label:'SE', icon:'mdi:leaf', highlight_when:'eco' } },
+          },
+        },
+      },
+    })));
+    await page.goto(base + '/fixture-home/home?configuration&device-panel&preset-shortcut');
+    await open();
+    await editor.getByLabel('Device to customize', { exact:true }).selectOption('climate.demo_air');
+    const preset = editor.getByRole('button', { name:'Shortcut icon', exact:true });
+    assert.equal(await iconKeyboardPreview(preset).getAttribute('icon'), 'mdi:leaf');
+    await chooseVisualIcon(preset, 'mdi:fan-auto', 'climate');
+    assert.equal(await iconKeyboardPreview(preset).getAttribute('icon'), 'mdi:fan-auto');
+    await save();
+    const shortcut = await page.evaluate(() =>
+      JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy.room_overrides.studio.climate_preset_shortcuts['climate.demo_air']);
+    assert.deepEqual(shortcut, { preset:'none', label:'SE', icon:'mdi:fan-auto', highlight_when:'eco' });
+    assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.domain)), []);
+  } finally {
+    await page.close();
   }
 }
 
@@ -3005,17 +2997,21 @@ async function assertSetupDrafts(browser) {
     viewport: { width: 320, height: 844 }, hasTouch: true, reducedMotion: 'reduce',
   });
   page.setDefaultTimeout(8000);
+  const url = base + '/fixture-home/home?configuration&setup-account=owner';
   try {
-    await page.goto(base + '/fixture-home/home?configuration');
+    await page.goto(url);
     const setup = page.getByRole('dialog', { name: 'Customize home', exact: true });
     const title = setup.getByLabel('Dashboard title', { exact: true });
     const save = setup.getByRole('button', { name: 'Save dashboard', exact: true });
     const discard = setup.getByRole('button', { name: 'Discard draft', exact: true });
-    const status = setup.getByRole('status');
+    const language = setup.getByLabel('Language', { exact: true });
+    const recover = setup.getByRole('button', { name: 'Use current settings for conflicts', exact: true });
+    const status = setup.locator('.setup-footer').getByRole('status');
+    const general = setup.getByText('General', { exact: true });
     const open = async ({ waitForEditor = true } = {}) => {
       await page.getByRole('button', { name: 'Appearance', exact: true }).tap();
       await page.getByRole('button', { name: 'Customize home', exact: true }).tap();
-      if (waitForEditor) await title.waitFor();
+      if (waitForEditor) await general.tap();
     };
     const savedTitle = () => page.evaluate(() =>
       JSON.parse(sessionStorage.getItem('bayit9-browser-fixture'))?.strategy.title);
@@ -3033,6 +3029,18 @@ async function assertSetupDrafts(browser) {
     await open();
     assert.equal(await title.inputValue(), 'Home draft');
     assert.equal(await status.textContent(), 'Unsaved changes restored.');
+
+    await page.goto(url.replace('setup-account=owner', 'setup-account=other-owner'));
+    await open();
+    assert.equal(await page.locator('[data-role=home-edit-resume]').isVisible(), false);
+    assert.notEqual(await title.inputValue(), 'Home draft', 'An unrelated administrator cannot resume this draft');
+    assert.equal(await discard.isVisible(), false);
+    await page.goto(url);
+    await open();
+    assert.equal(await title.inputValue(), 'Home draft', 'Returning to the same dashboard recovers its draft after a reload');
+    assert.equal(await status.textContent(), 'Unsaved changes restored.');
+    assert.equal(await writes(), 0);
+    assert.equal(await savedTitle(), undefined);
 
     await title.fill('Updated draft');
     await page.goBack();
@@ -3056,27 +3064,51 @@ async function assertSetupDrafts(browser) {
     await open();
     await title.fill('Conflicting draft');
     await title.blur();
+    await language.selectOption('en');
     await page.evaluate(() => sessionStorage.setItem('bayit9-browser-fixture',
       JSON.stringify({ strategy: { type: 'custom:bayit-9', title: 'Another administrator' } })));
     await save.tap();
     await setup.getByText(/The dashboard changed elsewhere/).waitFor();
+    const comparison = setup.getByRole('region', { name:'Conflicting settings', exact:true });
+    assert.deepEqual(await comparison.locator('dd').allTextContents(), ['Conflicting draft', 'Another administrator']);
+    assert.equal(await comparison.getByRole('heading', { name:'Dashboard title', exact:true }).isVisible(), true);
     assert.equal(await writes(), 0, 'A detected conflict must not send a save request');
+    await title.fill('Another administrator');
+    await title.blur();
+    assert.equal(await save.isEnabled(), true, 'Resolving a conflicting field re-enables save for other changes');
+    assert.equal(await recover.isVisible(), false);
     await title.fill('Preserved edits');
     await title.blur();
     assert.equal(await save.isEnabled(), false);
-    await close();
-    await setup.waitFor({ state: 'hidden' });
+    await page.goto(url);
     await open();
     await setup.getByText(/The dashboard changed elsewhere/).waitFor();
     assert.equal(await title.inputValue(), 'Preserved edits');
     assert.equal(await save.isEnabled(), false);
-    await discard.tap();
-    await title.waitFor();
-    assert.equal(await title.inputValue(), 'Another administrator');
-    assert.equal(await discard.isVisible(), false);
-    assert.equal(await save.isEnabled(), false);
-    assert.equal(await savedTitle(), 'Another administrator');
-    assert.equal(await writes(), 0);
+    await page.evaluate(() => sessionStorage.setItem('bayit9-browser-fixture',
+      JSON.stringify({ strategy: { type: 'custom:bayit-9', title: 'External update after conflict' } })));
+    await recover.tap();
+    await setup.getByText('The saved values changed again. Review the updated comparison before continuing.', { exact:true }).waitFor();
+    assert.deepEqual(await comparison.locator('dd').allTextContents(), ['Preserved edits', 'External update after conflict']);
+    assert.equal(await title.inputValue(), 'Preserved edits', 'A new conflicting value must be shown before applying it');
+    await recover.tap();
+    await setup.getByText('Current settings used for conflicts. Your other edits are still in the draft.', { exact: true }).waitFor();
+    assert.equal(await title.inputValue(), 'External update after conflict');
+    assert.equal(await language.inputValue(), 'en');
+    assert.equal(await recover.isVisible(), false);
+    assert.equal(await comparison.isVisible(), false);
+    assert.equal(await discard.isVisible(), true);
+    assert.equal(await save.isEnabled(), true);
+    assert.equal(await savedTitle(), 'External update after conflict');
+    assert.equal(await writes(), 0, 'Recovery only changes the draft');
+    await page.goto(url);
+    await open();
+    assert.equal(await title.inputValue(), 'External update after conflict');
+    assert.equal(await language.inputValue(), 'en');
+    await Promise.all([page.waitForEvent('load'), save.tap()]);
+    await page.getByRole('heading', { name: 'External update after conflict', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy.locale), 'en');
+    await open();
 
     await title.fill('Saved during a Home Assistant remount');
     await title.blur();
@@ -3103,12 +3135,23 @@ async function assertSetupDrafts(browser) {
     await open({ waitForEditor: false });
     await setup.getByText('Loading dashboard settings…', { exact: true }).waitFor();
     await page.evaluate(() => window.bayitTest.finishHeldSetupSave());
-    await title.waitFor();
+    await general.tap();
     assert.equal(await title.inputValue(), 'Saved after close');
     assert.equal(await savedTitle(), 'Saved after close');
     assert.equal(await discard.isVisible(), false);
     assert.equal(await save.isEnabled(), false);
     assert.equal(await writes(), 1);
+
+    await title.fill('Saved before the connection dropped');
+    await title.blur();
+    await page.evaluate(() => sessionStorage.setItem('bayit9-browser-fixture',
+      JSON.stringify({ strategy: { type: 'custom:bayit-9', title: 'Saved before the connection dropped' } })));
+    await page.goto(url);
+    await open();
+    assert.equal(await title.inputValue(), 'Saved before the connection dropped');
+    assert.equal(await discard.isVisible(), false, 'An acknowledged-on-reload draft must not reappear');
+    assert.equal(await save.isEnabled(), false);
+    assert.equal(await writes(), 0);
   } finally {
     await page.close();
   }
@@ -3117,10 +3160,10 @@ async function assertSetupDrafts(browser) {
 
 async function assertNewRoomDraftBlocksDashboardSave(browser) {
   const labels = [
-    { locale:'en', setup:'Customize home', rooms:'Rooms', newRoom:'New dashboard-only room', name:'New room name',
+    { locale:'en', setup:'Customize home', rooms:'Rooms', general:'General', newRoom:'New dashboard-only room', name:'New room name',
       title:'Dashboard title', save:'Save dashboard', create:'Create room', cancel:'Cancel',
       pending:'Create this room or cancel it before saving the dashboard.', workshop:'Backyard workshop' },
-    { locale:'he', setup:'התאמת הבית', rooms:'חדרים', newRoom:'חדר חדש לדשבורד', name:'שם החדר החדש',
+    { locale:'he', setup:'התאמת הבית', rooms:'חדרים', general:'כללי', newRoom:'חדר חדש לדשבורד', name:'שם החדר החדש',
       title:'שם הדשבורד', save:'שמירת הדשבורד', create:'יצירת חדר', cancel:'ביטול',
       pending:'צרו את החדר או בטלו את היצירה לפני שמירת הדשבורד.', workshop:'סדנה בחצר' },
   ];
@@ -3136,7 +3179,7 @@ async function assertNewRoomDraftBlocksDashboardSave(browser) {
     const open = async () => {
       await page.locator('.chrome-button[data-role=settings]').tap();
       await page.getByRole('button', { name:words.setup, exact:true }).tap();
-      await title.waitFor();
+      await setup.getByText(words.general, { exact:true }).tap();
     };
     const draft = async ({ heading, room, collapse }) => {
       await open();
@@ -3150,9 +3193,10 @@ async function assertNewRoomDraftBlocksDashboardSave(browser) {
         await name.waitFor({ state:'hidden' });
       }
       await save.tap();
-      await setup.getByRole('status').filter({ hasText:words.pending }).waitFor();
+      const pending = setup.locator('[data-room-save-hint]').getByRole('status').filter({ hasText:words.pending });
+      await pending.waitFor();
       assert.equal(await name.inputValue(), room);
-      assert.equal(await name.evaluate(input => input.getRootNode().activeElement === input), true);
+      assert.equal(await pending.evaluate(notice => notice.getRootNode().activeElement === notice), true);
       assert.equal(await page.evaluate(() => window.bayitTest.calls.filter(call =>
         call.type === 'lovelace/config/save').length), 0, 'A pending room must never be lost to a successful outer save');
     };
@@ -3185,9 +3229,9 @@ async function assertNewRoomDraftBlocksDashboardSave(browser) {
 async function assertSetupRegistryRefreshKeepsField(browser) {
   const labels = [
     { locale:'en', appearance:'Appearance', setup:'Customize home', rooms:'Rooms', choose:'Room to customize',
-      name:'Room display name', title:'Dashboard title', save:'Save dashboard' },
+      name:'Room display name', general:'General', title:'Dashboard title', save:'Save dashboard' },
     { locale:'he', appearance:'מראה', setup:'התאמת הבית', rooms:'חדרים', choose:'חדר להתאמה אישית',
-      name:'שם החדר לתצוגה', title:'שם הדשבורד', save:'שמירת הדשבורד' },
+      name:'שם החדר לתצוגה', general:'כללי', title:'שם הדשבורד', save:'שמירת הדשבורד' },
   ];
   for (const words of labels) {
     const page = await browser.newPage({ viewport:{ width:390, height:844 }, hasTouch:true, reducedMotion:'reduce' });
@@ -3230,6 +3274,7 @@ async function assertSetupRegistryRefreshKeepsField(browser) {
       assert.equal(await roomName.evaluate(input => input.getRootNode().activeElement === input), true);
       assert.equal(await save.isEnabled(), true);
 
+      await setup.getByText(words.general, { exact:true }).tap();
       await dashboardTitle.fill('Registry-ready fixture home');
       await refreshAreaName('Registry refresh two');
       assert.equal(await dashboardTitle.inputValue(), 'Registry-ready fixture home');
@@ -3529,7 +3574,7 @@ async function assertDeviceDisplayPickerAndFocus(browser) {
       await caption.fill('Final relay');
       const icon = field(words.icon);
       await icon.focus();
-      await icon.selectOption('mdi:sofa-outline');
+      await chooseVisualIcon(icon, 'mdi:sofa-outline', 'rooms');
       assert.equal(await caption.inputValue(), 'Final relay');
       assert.equal(await popup.inputValue(), 'Heating relay controls');
       assert.equal(await device.inputValue(), heater);
@@ -3676,34 +3721,31 @@ async function assertDuplicateRoomMemberActions(browser) {
 }
 
 async function assertCustomRoomIcons(browser) {
-  const localeLabels = [
-    { locale:'en', appearance:'Appearance', setup:'Customize home', rooms:'Rooms', room:'Room to customize',
-      icon:'Room icon', custom:'Custom icon', name:'Custom icon name', error:'Enter an icon name such as mdi:compass-outline.',
+  const locales = [
+    { locale:'en', appearance:'Appearance', setup:'Customize home', rooms:'Rooms', room:'Room to customize', icon:'Room icon',
       create:'New dashboard-only room', roomName:'New room name', fixtureRoom:'Utility nook',
       search:'Find a device to add', available:'Available devices', add:'Add device', save:'Save dashboard' },
-    { locale:'he', appearance:'מראה', setup:'התאמת הבית', rooms:'חדרים', room:'חדר להתאמה אישית',
-      icon:'סמל החדר', custom:'סמל מותאם אישית', name:'שם הסמל המותאם', error:'הזינו שם סמל, למשל mdi:compass-outline.',
+    { locale:'he', appearance:'מראה', setup:'התאמת הבית', rooms:'חדרים', room:'חדר להתאמה אישית', icon:'סמל החדר',
       create:'חדר חדש לדשבורד', roomName:'שם החדר החדש', fixtureRoom:'פינת האביזרים',
       search:'חיפוש מכשיר להוספה', available:'מכשירים זמינים', add:'הוספת מכשיר', save:'שמירת הדשבורד' },
   ];
-  const compass = 'mdi:compass-outline';
-  const moon = 'mdi:moon-waning-crescent';
+  const shower = 'mdi:shower';
+  const floorLamp = 'mdi:floor-lamp-outline';
   const home = 'mdi:home-outline';
   const desk = 'mdi:desk';
   const lamp = 'light.demo_lamp';
-  for (const [index, words] of localeLabels.entries()) {
-    const page = await browser.newPage({ viewport:{ width:index ? 391 : 320, height:844 }, hasTouch:true, reducedMotion:'reduce' });
+  for (const [index, words] of locales.entries()) {
+    const page = await browser.newPage({ viewport:{width:index ? 391 : 320,height:844}, hasTouch:true, reducedMotion:'reduce' });
     page.setDefaultTimeout(8000);
     try {
       const setup = page.getByRole('dialog', { name:words.setup, exact:true });
       const field = name => setup.getByLabel(name, { exact:true });
-      const chooser = field(words.icon);
-      const custom = field(words.name);
+      const chooser = setup.getByRole('button', { name:words.icon, exact:true });
+      const preview = iconKeyboardPreview(chooser);
+      const panel = iconKeyboardPanel(chooser);
       const room = field(words.room);
       const save = setup.getByRole('button', { name:words.save, exact:true });
-      const preview = setup.locator('.room-icon-options + .room-icon-preview > ha-icon');
       const homeIcon = id => page.locator('.room[data-room="' + id + '"] .room-title > ha-icon:first-child');
-      const error = setup.getByRole('status').filter({ hasText:words.error });
       const open = async () => {
         await page.getByRole('button', { name:words.appearance, exact:true }).press('Enter');
         await page.getByRole('button', { name:words.setup, exact:true }).press('Enter');
@@ -3718,56 +3760,45 @@ async function assertCustomRoomIcons(browser) {
       await open();
       await room.selectOption('studio');
       assert.equal(await preview.getAttribute('icon'), desk);
-      await chooser.selectOption({ label:words.custom });
-      assert.equal(await custom.evaluate(input => input.getRootNode().activeElement === input), true);
-      await custom.fill('mdi:in valid');
-      await custom.press('Enter');
-      await error.waitFor();
-      assert.equal(await custom.getAttribute('aria-invalid'), 'true');
+      await chooser.press('Enter');
+      await panel.locator('.bayit-icon-category[data-icon-category="rooms"]').press('Enter');
+      await panel.locator('.bayit-icon-option[data-icon-choice="' + shower + '"]').press('Escape');
+      assert.equal(await chooser.getAttribute('aria-expanded'), 'false');
+      assert.equal(await chooser.evaluate(element => element.getRootNode().activeElement === element), true);
+      assert.equal(await setup.isVisible(), true);
       assert.equal(await preview.getAttribute('icon'), desk);
       assert.equal(await save.isDisabled(), true);
 
-      await chooser.selectOption('mdi:stove');
-      assert.equal(await preview.getAttribute('icon'), 'mdi:stove');
-      assert.equal(await custom.isVisible(), false);
-      await chooser.selectOption('custom');
-      await custom.fill(compass);
-      assert.equal(await preview.getAttribute('icon'), compass);
-      await custom.press('Tab');
+      await chooseVisualIcon(chooser, shower, 'rooms');
+      assert.equal(await preview.getAttribute('icon'), shower);
       await room.selectOption('lounge');
       await room.selectOption('studio');
-      assert.equal(await chooser.inputValue(), 'custom');
-      assert.equal(await custom.inputValue(), compass);
+      assert.equal(await preview.getAttribute('icon'), shower);
 
       await setup.getByText(words.create, { exact:true }).press('Enter');
       const newRoom = field(words.roomName);
       await newRoom.fill(words.fixtureRoom);
       await newRoom.press('Enter');
       const customId = await room.inputValue();
-      await chooser.selectOption('custom');
-      await custom.fill(moon);
+      await chooseVisualIcon(chooser, floorLamp, 'lighting');
       await field(words.search).focus();
       await field(words.search).fill(lamp);
       await field(words.available).selectOption(lamp);
       await setup.getByRole('button', { name:words.add, exact:true }).press('Enter');
-      assert.equal(await preview.getAttribute('icon'), moon);
-      await custom.fill('http://invalid.test/icon');
-      await error.waitFor();
-      assert.equal(await preview.getAttribute('icon'), moon);
+      assert.equal(await preview.getAttribute('icon'), floorLamp);
       const saved = await persist();
-      assert.equal(saved.room_overrides.studio.icon, compass);
-      assert.deepEqual(saved.room_overrides[customId], { name:words.fixtureRoom, icon:moon, entities:[lamp] });
-      assert.equal(await homeIcon('studio').getAttribute('icon'), compass);
-      assert.equal(await homeIcon(customId).getAttribute('icon'), moon);
+      assert.equal(saved.room_overrides.studio.icon, shower);
+      assert.deepEqual(saved.room_overrides[customId], { name:words.fixtureRoom, icon:floorLamp, entities:[lamp] });
+      assert.equal(await homeIcon('studio').getAttribute('icon'), shower);
+      assert.equal(await homeIcon(customId).getAttribute('icon'), floorLamp);
 
       await open();
       await room.selectOption(customId);
-      assert.equal(await custom.inputValue(), moon);
-      await custom.fill('');
-      await custom.press('Enter');
+      assert.equal(await preview.getAttribute('icon'), floorLamp);
+      await chooseVisualIcon(chooser);
       assert.equal(await preview.getAttribute('icon'), home);
       await room.selectOption('studio');
-      await chooser.selectOption('');
+      await chooseVisualIcon(chooser);
       assert.equal(await preview.getAttribute('icon'), desk);
       const cleared = await persist();
       assert.equal(cleared.room_overrides.studio, undefined);
@@ -3784,9 +3815,9 @@ async function assertCustomRoomIcons(browser) {
 async function assertRoomPickerRefreshesLateDevices(browser) {
   const labels = [
     { locale:'en', appearance:'Appearance', setup:'Customize home', rooms:'Rooms', room:'Room to customize',
-      title:'Dashboard title', search:'Find a device to add', devices:'Available devices', add:'Add device', save:'Save dashboard' },
+      general:'General', title:'Dashboard title', search:'Find a device to add', devices:'Available devices', add:'Add device', save:'Save dashboard' },
     { locale:'he', appearance:'מראה', setup:'התאמת הבית', rooms:'חדרים', room:'חדר להתאמה אישית',
-      title:'שם הדשבורד', search:'חיפוש מכשיר להוספה', devices:'מכשירים זמינים', add:'הוספת מכשיר', save:'שמירת הדשבורד' },
+      general:'כללי', title:'שם הדשבורד', search:'חיפוש מכשיר להוספה', devices:'מכשירים זמינים', add:'הוספת מכשיר', save:'שמירת הדשבורד' },
   ];
   const id = 'bayit_room_alternate';
   const lamp = 'light.fixture_new_paired';
@@ -3818,6 +3849,7 @@ async function assertRoomPickerRefreshesLateDevices(browser) {
       await page.getByRole('button', { name:words.setup, exact:true }).press('Enter');
       await setup.getByText(words.rooms, { exact:true }).press('Enter');
       await field(words.room).selectOption(id);
+      await setup.getByText(words.general, { exact:true }).press('Enter');
       await title.fill('Portable layout');
       await setup.locator('.modal-header [data-role=close]').focus();
       await updateRegistry(false);
@@ -4052,8 +4084,8 @@ async function assertAutomaticRoomManagement(browser) {
     call.type === 'lovelace/config/save' || call.type === 'call_service' || call.domain || call.type?.includes('_registry/update')));
   const roomManager = page.getByRole('dialog', { name:'Manage rooms', exact:true });
   const roomList = roomManager.locator('[data-room-management]');
-  const deviceManager = page.getByRole('dialog', { name:'Manage devices · ' + studioName, exact:true });
-  const deviceList = deviceManager.locator('[data-room-contents]');
+  const deviceManager = page.getByRole('dialog', { name:'Customize home', exact:true });
+  const deviceList = deviceManager.locator('[data-room-contents=studio]');
   const action = (root, name, item) => root.getByRole('button', { name:name + ' · ' + item, exact:true });
   const close = async dialog => {
     await dialog.getByRole('button', { name:'Close', exact:true }).tap();
@@ -4069,13 +4101,18 @@ async function assertAutomaticRoomManagement(browser) {
     await roomList.waitFor();
   };
   const openDevices = async () => {
-    await action(studio, 'Manage devices', studioName).tap();
+    await mode.getByRole('button', { name:'Dashboard settings', exact:true }).tap();
+    await deviceManager.getByText('Rooms', { exact:true }).tap();
+    await deviceManager.getByLabel('Room to customize', { exact:true }).selectOption('studio');
+    await deviceManager.getByText('Room contents', { exact:true }).tap();
     await deviceList.waitFor();
   };
   const save = async dialog => {
     assert.deepEqual(await calls(), []);
+    assert.equal(await dialog.getByRole('button', { name:'Save dashboard', exact:true }).count(), 0);
+    await close(dialog);
     await page.evaluate(() => window.bayitTest.holdNextSetupSave());
-    await dialog.getByRole('button', { name:'Save dashboard', exact:true }).tap();
+    await mode.getByRole('button', { name:'Done', exact:true }).tap();
     await page.waitForFunction(() => window.bayitTest.calls.some(call => call.type === 'lovelace/config/save'));
     assert.deepEqual((await calls()).map(call => call.type), ['lovelace/config/save']);
     await Promise.all([page.waitForEvent('load'), page.evaluate(() => window.bayitTest.finishHeldSetupSave())]);
@@ -4122,9 +4159,10 @@ async function assertAutomaticRoomManagement(browser) {
     await action(roomList, 'Show room', 'Pantry').waitFor();
     await close(roomManager);
 
-    // Room and device edits share one draft and commit only when explicitly saved.
+    // Room and device edits share one draft and save together when editing ends.
     await openDevices();
     assert.equal(await deviceList.getByRole('button', { name:/Registry (?:hidden|disabled)/ }).count(), 0);
+    await deviceManager.getByText('Additional devices', { exact:true }).tap();
     const choices = deviceManager.getByLabel('Available devices', { exact:true });
     await choices.waitFor();
     assert.equal(await choices.getByRole('option', { name:/Registry (?:hidden|disabled)/ }).count(), 0);
@@ -4293,8 +4331,11 @@ async function assertAutomaticRoomManagement(browser) {
     assert.equal(await rooms.locator('.modal-body').evaluate(body => body.scrollWidth <= body.clientWidth), true);
     await rooms.getByRole('button', { name:'סגירה', exact:true }).tap();
     await rooms.waitFor({ state:'hidden' });
-    await shell.locator('.room[data-room=studio]').getByRole('button', { name:'ניהול מכשירים · Studio', exact:true }).tap();
-    const devices = rtl.getByRole('dialog', { name:'ניהול מכשירים · Studio', exact:true });
+    await shell.getByRole('button', { name:'הגדרות הדשבורד', exact:true }).tap();
+    const devices = rtl.getByRole('dialog', { name:'התאמת הבית', exact:true });
+    await devices.getByText('חדרים', { exact:true }).tap();
+    await devices.getByLabel('חדר להתאמה אישית', { exact:true }).selectOption('studio');
+    await devices.getByText('תכולת החדר', { exact:true }).tap();
     await devices.locator('[data-room-contents=studio]').waitFor();
     assert.equal(await devices.locator('.modal-body').evaluate(body => body.scrollWidth <= body.clientWidth), true);
     assert.deepEqual(await rtl.evaluate(() => window.bayitTest.calls.filter(call =>
@@ -4306,14 +4347,16 @@ async function assertAutomaticRoomManagement(browser) {
 
 
 async function assertDirectHomeEditing(browser) {
-  const url = base + '/fixture-home/home?configuration&room-selection';
-  const page = await browser.newPage({ viewport:{ width:320, height:844 }, hasTouch:true, reducedMotion:'reduce' });
+  const url = base + '/fixture-home/home?configuration&room-selection&locale=en';
+  const page = await browser.newPage({ viewport:{ width:320, height:844 }, isMobile:true, hasTouch:true, reducedMotion:'reduce' });
   page.setDefaultTimeout(8000);
   try {
     await page.addInitScript(() => {
       const key = 'bayit9-browser-fixture';
       if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, JSON.stringify({ strategy:{
         type:'custom:bayit-9', show_unassigned:false,
+        room_order_mode:'custom', room_order:['studio','lounge'],
+        room_shortcuts:{ studio:['light.demo_lamp','switch.demo_heater'] },
         room_overrides:{ studio:{ turn_off_entities:['light.demo_lamp'] } },
       } }));
     });
@@ -4323,165 +4366,549 @@ async function assertDirectHomeEditing(browser) {
     const mode = page.locator('.shell[data-home-editing]');
     const bar = mode.locator('.home-edit-bar');
     const studio = page.locator('.room[data-room=studio]');
-    const loungeLamp = 'light.demo_lounge';
     const lamp = studio.locator('.quick-button[data-entity="light.demo_lamp"]');
     const power = studio.locator('.room-turn-off');
-    const title = studio.locator('.room-title');
+    const roomTitle = studio.locator('.room-title');
+    const loungeLamp = 'light.demo_lounge';
+    const room = page.locator('dialog.modal[data-room-draft][open]');
+    const inspector = room.locator('.home-edit-control');
+    const lights = room.locator('.device-group[data-group=room_lights]');
+    const added = room.locator('.device[data-entity="' + loungeLamp + '"]');
+    const deviceInspector = room.locator('.room-device-inspector');
+    const undoRoom = room.getByRole('button', { name:'Undo last change', exact:true });
+    const done = bar.locator('[data-role=home-edit-done]');
+    const review = page.getByRole('dialog', { name:'Finish editing', exact:true });
     const setup = page.getByRole('dialog', { name:'Customize home', exact:true });
-    const roomName = setup.getByLabel('Room display name', { exact:true });
-    const roomPicker = setup.getByLabel('Room to customize', { exact:true });
-    const deviceSearch = setup.getByLabel('Find a device to add', { exact:true });
-    const save = setup.getByRole('button', { name:'Save dashboard', exact:true });
-    const close = setup.getByRole('button', { name:'Close', exact:true });
     const stored = () => page.evaluate(() => JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy);
     const writes = () => page.evaluate(() => window.bayitTest.calls.filter(call =>
-      call.type === 'lovelace/config/save' || call.type === 'call_service' || call.domain));
+      ['lovelace/config/save','call_service'].includes(call.type) || call.domain || call.type?.includes('_registry/update')));
+    const close = async dialog => {
+      await dialog.locator('[data-role=close]').tap();
+      await dialog.waitFor({ state:'hidden' });
+    };
     const enter = async () => {
       await settings.tap();
       await editEntry.tap();
       await bar.waitFor();
-      assert.equal(await page.locator('.modal[open]').count(),0);
+      assert.equal(await page.locator('.modal[open]').count(), 0);
+    };
+    const editStudio = async () => {
+      await studio.locator('.room-edit-actions [data-edit-focus="room:studio"]').tap();
+      await room.waitFor();
+    };
+    const roomDetails = room.getByRole('button', { name:'Room details', exact:true });
+    const roomName = inspector.getByRole('textbox', { name:'Room name', exact:true });
+    const assertDetailsEntry = async () => {
+      await roomName.waitFor();
+      assert.equal(await roomName.evaluate(node => node.getRootNode().activeElement === node), false);
+      assert.equal(await lights.isVisible(), false);
+      assert.equal(await roomDetails.isVisible(), false);
+      assert.equal(await room.locator('.modal-body').evaluate(body => body.scrollTop), 0);
+    };
+    const renameStudio = async (name, glyph) => {
+      await roomName.fill(name);
+      await room.getByRole('heading', { name, exact:true }).waitFor();
+      assert.equal(await roomName.evaluate(node => node.getRootNode().activeElement === node), true);
+      if (glyph) await chooseVisualIcon(inspector.getByRole('button', { name:'Room icon', exact:true }), glyph, 'rooms');
+      assert.match(await inspector.locator('.home-edit-preview').innerText(), new RegExp(name));
+      assert.equal(await inspector.getByRole('button', { name:'Apply to draft', exact:true }).count(), 0);
+      assert.ok((await roomTitle.innerText()).includes(name));
+    };
+    const beginSave = async ({ reject = false } = {}) => {
+      const before = await writes();
+      await page.evaluate(fail => {
+        if (fail) window.bayitTest.rejectNextSetupSave();
+        else window.bayitTest.holdNextSetupSave();
+      }, reject);
+      await bar.getByRole('button', { name:'Done', exact:true }).waitFor();
+      await done.tap();
+      await review.getByText(reject ? 'Could not load or save dashboard settings.' : 'Saving dashboard…',
+        { exact:true }).waitFor();
+      assert.equal(await review.locator('bayit-9-strategy-editor').count(), 0);
+      await page.waitForFunction(count => window.bayitTest.calls.filter(call => call.type === 'lovelace/config/save').length > count,
+        before.filter(call => call.type === 'lovelace/config/save').length);
+      assert.deepEqual((await writes()).slice(before.length).map(call => call.type), ['lovelace/config/save']);
+      const retry = review.getByRole('button', { name:'Save dashboard', exact:true });
+      if (reject) assert.equal(await retry.isEnabled(), true);
+      else assert.equal(await retry.count(), 0);
     };
     const finishSave = async () => {
-      await page.evaluate(() => window.bayitTest.holdNextSetupSave());
-      await save.tap();
-      await page.waitForFunction(() => window.bayitTest.calls.some(call => call.type === 'lovelace/config/save'));
-      assert.deepEqual((await writes()).map(call => call.type),['lovelace/config/save']);
       await Promise.all([page.waitForEvent('load'), page.evaluate(() => window.bayitTest.finishHeldSetupSave())]);
-      await setup.waitFor({ state:'hidden' });
-      assert.equal(await mode.count(),0);
+      await review.waitFor({ state:'hidden' });
+      await mode.waitFor({ state:'detached' });
     };
-    const assertFocus = async field => {
-      assert.equal(await field.evaluate(node => node.getRootNode().activeElement === node),true);
+    const studioScrollKey = 'bayit-9.popup-scroll.v1:' + JSON.stringify(['/fixture-home/home', '#room-studio']);
+    const savedStudioScroll = () => page.evaluate(key => sessionStorage.getItem(key), studioScrollKey);
+    const setPopupHeight = (dialog, value) => dialog.locator('[data-role=content]').evaluate((content, height) => {
+      content.style.minBlockSize = height;
+    }, value);
+    const scrollPopup = (dialog, top) => dialog.locator('.modal-body').evaluate((body, value) => {
+      body.scrollTop = value;
+      body.dispatchEvent(new Event('scroll'));
+      return body.scrollTop;
+    }, top);
+    const lightOrder = () => lights.locator(':scope > [data-entity]').evaluateAll(rows => rows.map(row => row.dataset.entity));
+    const roomOrder = () => page.locator('.room').evaluateAll(rows => rows.map(row => row.dataset.room));
+    const touchBounds = async (controls, context) => {
+      const bounds = await controls.evaluateAll(items => items.map(control => {
+        const { x, y, width, height } = control.getBoundingClientRect();
+        return { x, y, width, height, name:control.getAttribute('aria-label') ?? control.textContent.trim() };
+      }));
+      assert.ok(bounds.length && bounds.every(({ width, height }) => width >= 43.9 && height >= 43.9),
+        context + ' should have 44px touch targets: ' + JSON.stringify(bounds));
+      return bounds;
+    };
+    const assertSingleRow = (bounds, context) => {
+      const sorted = bounds.toSorted((first, second) => first.x - second.x);
+      assert.ok(sorted.every((box, index) => Math.abs(box.y - sorted[0].y) <= 1 &&
+        (index === 0 || box.x >= sorted[index - 1].x + sorted[index - 1].width - 1)),
+        context + ' should stay on one row without overlaps: ' + JSON.stringify(bounds));
+    };
+    const fitsWidth = locator => locator.evaluate(node => {
+      const { left, right } = node.getBoundingClientRect();
+      return node.scrollWidth <= node.clientWidth + 1 && left >= -1 && right <= window.innerWidth + 1;
+    });
+    const center = async locator => {
+      const bounds = await locator.boundingBox();
+      assert.ok(bounds);
+      return { x:bounds.x + bounds.width / 2, y:bounds.y + bounds.height / 2 };
+    };
+    const pointerDown = async handle => {
+      await handle.scrollIntoViewIfNeeded();
+      await handle.evaluate(node => node.addEventListener('pointerdown', event => {
+        node.dataset.fixturePointer = event.pointerId;
+      }, { once:true }));
+      await handle.hover();
+      const point = await center(handle);
+      await page.mouse.down();
+      const capture = await handle.evaluate((node, point) => {
+        const target = node.getRootNode().elementFromPoint(point.x, point.y);
+        return { captured:node.hasPointerCapture(Number(node.dataset.fixturePointer)), id:node.dataset.fixturePointer,
+          pointsAtHandle:node.contains(target), target:target?.outerHTML.slice(0, 150), point };
+      }, point);
+      assert.equal(capture.captured, true, JSON.stringify(capture));
+      return point;
     };
 
     await lamp.waitFor();
+    const appearance = page.getByRole('dialog', { name:'Appearance', exact:true });
+    const customize = appearance.getByRole('button', { name:'Customize home', exact:true });
+    await settings.tap();
+    await customize.tap();
+    await setup.getByRole('button', { name:'Back to settings', exact:true }).tap();
+    await customize.waitFor();
+    await page.waitForFunction(() => document.querySelector('bayit-dashboard')?.shadowRoot.activeElement
+      ?.matches('.setup-entry'));
+    await close(appearance);
     await page.evaluate(() => window.bayitTest.setRoomState('light.demo_lamp','on'));
     await studio.locator('.room-turn-off[aria-disabled=false]').waitFor();
-    const runtime = await Promise.all([lamp.elementHandle(), power.elementHandle(), title.elementHandle()]);
-    await enter();
-    await mode.locator('.room-edit-actions').first().waitFor();
-    const runtimeInert = await page.evaluate(nodes => nodes.every(node => !node.isConnected || node.disabled ||
-      node.getAttribute('aria-disabled') === 'true' || node.closest('[inert]')),runtime);
-    assert.equal(runtimeInert,true);
-    await page.evaluate(nodes => nodes.forEach(node => node.click()),runtime);
-    assert.deepEqual(await writes(),[]);
-    assert.equal(await page.locator('.modal[open]').count(),0);
-    assert.equal(new URL(page.url()).hash,'');
+    const runtime = await Promise.all([lamp.elementHandle(), power.elementHandle()]);
+    await roomTitle.tap();
+    const normalRoom = page.getByRole('dialog', { name:'Studio', exact:true });
+    await setPopupHeight(normalRoom, '1000px');
+    const viewingOffset = 96;
+    assert.equal(await scrollPopup(normalRoom, viewingOffset), viewingOffset);
+    assert.equal(await savedStudioScroll(), String(viewingOffset));
+    const sameDialog = await normalRoom.elementHandle();
+    await normalRoom.locator('[data-role=room-edit]').tap();
+    await room.waitFor();
+    await bar.waitFor();
+    assert.equal(await room.evaluate((dialog, previous) => dialog === previous, sameDialog), true);
+    await sameDialog.dispose();
+    assert.equal(await room.locator('.room-draft-tools').evaluate(tools => {
+      const body = tools.closest('.modal-body');
+      const pane = body.getBoundingClientRect();
+      const row = tools.getBoundingClientRect();
+      return body.scrollTop === 0 && row.top >= pane.top && row.bottom <= pane.bottom;
+    }), true, 'Editing should open at the room tools even after scrolling the room viewer');
+    assert.equal(await room.locator('bayit-9-strategy-editor').count(), 0);
+    assert.equal(await page.evaluate(nodes => nodes.every(node => !node.isConnected || node.disabled ||
+      node.getAttribute('aria-disabled') === 'true' || node.closest('[inert]')), runtime), true);
+    await page.evaluate(nodes => nodes.forEach(node => node.click()), runtime);
+    assert.deepEqual(await writes(), []);
+    assert.equal(await room.count(), 1);
     for (const handle of runtime) await handle.dispose();
 
-    await studio.getByRole('button', { name:'Edit room · Studio', exact:true }).tap();
-    await roomName.waitFor();
-    await assertFocus(roomName);
-    assert.equal(await roomPicker.inputValue(),'studio');
-    await roomName.fill('Reading studio');
-    await roomName.press('Enter');
-    assert.equal(await save.isEnabled(),true);
-    assert.equal((await stored()).room_overrides.studio.name,undefined);
-    await close.tap();
-    await setup.waitFor({ state:'hidden' });
-    await bar.waitFor();
+    const roomGlyph = 'mdi:sofa-outline';
+    assert.equal(await scrollPopup(room, 28), 28);
+    await setPopupHeight(room, '');
+    await close(room);
+    assert.equal(await savedStudioScroll(), String(viewingOffset));
+    for (const width of [430, 390, 320]) {
+      await page.setViewportSize({ width, height:844 });
+      const toolbar = 'Home edit toolbar at ' + width + 'px';
+      assertSingleRow(await touchBounds(bar.locator('.home-edit-actions > button'), toolbar), toolbar);
+      assert.equal(await fitsWidth(bar), true, toolbar);
+      const card = 'Room name and shortcut editor at ' + width + 'px';
+      const roomControls = await touchBounds(studio.locator('.room-title[data-edit-properties], [data-role=edit-room-shortcuts]'), card);
+      assert.equal(roomControls.length, 2);
+      assertSingleRow(roomControls, card);
+      assert.equal(await fitsWidth(studio), true, card);
+    }
+    await roomTitle.tap();
+    await assertDetailsEntry();
+    await renameStudio('Reading studio', roomGlyph);
+    await inspector.getByRole('button', { name:'Close', exact:true }).tap();
+    await room.waitFor({ state:'hidden' });
+    await page.waitForFunction(() => document.querySelector('bayit-dashboard')?.shadowRoot.activeElement
+      ?.matches('.room[data-room=studio] .room-title'));
+    await editStudio();
+    assert.equal((await stored()).room_overrides.studio.name, undefined);
+    assert.equal((await stored()).room_overrides.studio.icon, undefined);
+    const originalLights = await lightOrder();
+    await lights.getByRole('button', { name:'Add to Lights', exact:true }).tap();
+    await inspector.getByRole('searchbox', { name:'Search devices', exact:true }).fill('Lounge lamp');
+    await inspector.getByRole('button', { name:/Lounge lamp/ }).tap();
+    assert.match(await inspector.locator('.home-edit-preview').innerText(), /Lounge lamp/);
+    assert.equal(await added.count(), 0);
+    await inspector.getByRole('button', { name:'Add device', exact:true }).tap();
+    await added.waitFor();
+    assert.equal((await stored()).room_overrides.studio.additional_entities, undefined);
+    assert.ok((await lightOrder()).includes(loungeLamp));
+    const lightRowWidths = await lights.evaluate(group => {
+      const groupWidth = group.getBoundingClientRect().width;
+      return [...group.querySelectorAll(':scope > .device[data-entity]')]
+        .map(row => row.getBoundingClientRect().width / groupWidth);
+    });
+    assert.ok(lightRowWidths.length >= 2 && lightRowWidths.every(width => width >= .9),
+      'Each compact light row should use at least 90% of its room group: ' + JSON.stringify(lightRowWidths));
 
-    await studio.getByRole('button', { name:'Add device · Studio', exact:true }).tap();
-    await deviceSearch.waitFor();
-    await assertFocus(deviceSearch);
-    assert.equal(await roomPicker.inputValue(),'studio');
-    assert.equal(await roomName.inputValue(),'Reading studio');
-    await deviceSearch.fill('Lounge lamp');
-    await setup.getByLabel('Available devices',{ exact:true }).selectOption(loungeLamp);
-    await setup.getByRole('button',{ name:'Also show in this room', exact:true }).tap();
-    assert.equal((await stored()).room_overrides.studio.additional_entities,undefined);
-    await close.tap();
-    await setup.waitFor({ state:'hidden' });
-    await studio.getByRole('button',{ name:'Shortcuts · Studio', exact:true }).tap();
-    const automaticShortcuts = setup.getByRole('checkbox',{ name:'Choose shortcuts automatically', exact:true });
-    await automaticShortcuts.waitFor();
-    await assertFocus(automaticShortcuts);
-    assert.equal(await setup.getByLabel('Room',{ exact:true }).inputValue(),'studio');
-    await automaticShortcuts.uncheck();
-    await setup.getByLabel('Shortcut 1',{ exact:true }).selectOption(loungeLamp);
-    assert.equal((await stored()).room_shortcuts,undefined);
-    assert.deepEqual(await writes(),[]);
+    const deviceTileIcon = 'mdi:lightbulb-night-outline';
+    const devicePanelIcon = 'mdi:vanity-light';
+    const tileIconField = deviceInspector.getByRole('button', { name:'Device icon', exact:true });
+    const panelIconField = deviceInspector.getByRole('button', { name:'Icon in the room panel', exact:true });
+    const roomDeviceGlyph = added.locator('.device-icon').first();
+    const originalDeviceIcon = await roomDeviceGlyph.getAttribute('icon');
+    const editOriginalLamp = added.getByRole('button', { name:'Edit Lounge lamp', exact:true });
+    const editLamp = added.getByRole('button', { name:'Edit Reading lamp', exact:true });
+    const deviceName = deviceInspector.getByRole('textbox', { name:'Device display name', exact:true });
+    await touchBounds(added.locator('.room-device-edit-tools button'), 'Room device edit controls');
+    await added.tap({ position:{ x:24, y:24 } });
+    assert.ok(await deviceName.evaluate(input => parseFloat(getComputedStyle(input).fontSize) >= 16));
+    await deviceName.pressSequentially('Temporary lamp');
+    await added.getByRole('button', { name:'Edit Temporary lamp', exact:true }).waitFor();
+    assert.equal(await deviceName.evaluate(node => node.getRootNode().activeElement === node), true);
+    await undoRoom.tap();
+    await editOriginalLamp.locator('ha-icon[icon="mdi:pencil-outline"]').waitFor();
+    await editOriginalLamp.press('Enter');
+    assert.equal(await deviceName.inputValue(), '', 'One undo restores the name before typing');
+    await deviceName.fill('Reading lamp');
+    await editLamp.waitFor();
+    assert.equal(await iconKeyboardPreview(tileIconField).getAttribute('icon'), originalDeviceIcon);
+    assert.equal(await iconKeyboardPreview(panelIconField).getAttribute('icon'), originalDeviceIcon);
+    await tileIconField.tap();
+    const categoryStrip = iconKeyboardPanel(tileIconField).locator('.bayit-icon-categories');
+    await categoryStrip.waitFor();
+    assertSingleRow(await touchBounds(categoryStrip.locator('.bayit-icon-category'), 'Icon categories'), 'Icon categories');
+    assert.equal(await categoryStrip.evaluate(node => node.scrollWidth > node.clientWidth), true);
+    await tileIconField.press('Escape');
+    await chooseVisualIcon(tileIconField, deviceTileIcon, 'lighting');
+    assert.equal(await iconKeyboardPreview(tileIconField).getAttribute('icon'), deviceTileIcon);
+    assert.equal(await iconKeyboardPreview(panelIconField).getAttribute('icon'), deviceTileIcon);
+    assert.equal(await roomDeviceGlyph.getAttribute('icon'), deviceTileIcon);
+    await chooseVisualIcon(panelIconField, devicePanelIcon, 'lighting');
+    assert.equal(await iconKeyboardPreview(panelIconField).getAttribute('icon'), devicePanelIcon);
+    assert.equal(await roomDeviceGlyph.getAttribute('icon'), devicePanelIcon);
+    assert.equal(await deviceInspector.getByRole('button', { name:'Apply', exact:true }).count(), 0);
+    assert.equal(await deviceName.inputValue(), 'Reading lamp');
+    assert.equal((await stored()).room_overrides.studio.entity_icons, undefined);
+    assert.equal((await stored()).room_overrides.studio.panel_entity_icons, undefined);
+    assert.deepEqual(await writes(), []);
+    await deviceInspector.getByRole('button', { name:'Pin to room card', exact:true }).tap();
+    const pinned = studio.locator('[data-shortcut-edit="' + loungeLamp + '"]');
+    await pinned.waitFor();
+    await undoRoom.tap();
+    await pinned.waitFor({ state:'detached' });
+    await editLamp.tap();
+    await deviceInspector.getByRole('button', { name:'Pin to room card', exact:true }).tap();
+    await pinned.waitFor();
+
+    await editLamp.tap();
+    await deviceInspector.getByRole('button', { name:'Hide in room', exact:true }).tap();
+    await added.waitFor({ state:'detached' });
+    await undoRoom.tap();
+    await added.waitFor();
+    const beforeMove = await lightOrder();
+    assert.ok(originalLights.length >= 1);
+    const firstIndex = beforeMove.indexOf(loungeLamp);
+    await added.getByRole('button', { name:'Move Reading lamp', exact:true }).press(firstIndex ? 'ArrowUp' : 'ArrowDown');
+    const afterMove = await lightOrder();
+    assert.notDeepEqual(afterMove, beforeMove);
+    assert.deepEqual(afterMove.toSorted(), beforeMove.toSorted());
+    await undoRoom.tap();
+    assert.deepEqual(await lightOrder(), beforeMove);
+
+    await page.setViewportSize({ width:320, height:500 });
+    const scroller = room.locator('.modal-body');
+    const deviceHandle = added.getByRole('button', { name:'Move Reading lamp', exact:true });
+    assert.equal(await deviceHandle.evaluate(handle => {
+      const card = handle.closest('.device').getBoundingClientRect();
+      const control = handle.getBoundingClientRect();
+      return control.top >= card.top && control.bottom <= card.bottom;
+    }), true, 'The edit control must fit inside its device tile');
+    const point = await pointerDown(deviceHandle);
+    const clip = await scroller.boundingBox();
+    const scroll = await scroller.evaluate(node => ({ top:node.scrollTop, limit:node.scrollHeight - node.clientHeight }));
+    assert.ok(scroll.limit > 0, 'The smaller phone viewport must leave room controls scrollable');
+    const moveDown = scroll.top < scroll.limit - 2;
+    await page.mouse.move(point.x, moveDown ? clip.y + clip.height - 3 : clip.y + 3, { steps:5 });
+    await room.locator('.home-drag-preview').waitFor();
+    await page.waitForFunction(({ start, direction }) => {
+      const node = document.querySelector('bayit-dashboard').shadowRoot.querySelector('.modal-body');
+      return direction * (node.scrollTop - start) >= 2;
+    }, { start:scroll.top, direction:moveDown ? 1 : -1 });
+    await deviceHandle.evaluate(node => node.releasePointerCapture(Number(node.dataset.fixturePointer)));
+    await page.mouse.move(point.x + 5, clip.y + clip.height / 2);
+    await page.mouse.up();
+    await room.locator('.home-drag-preview').waitFor({ state:'detached' });
+    assert.deepEqual(await lightOrder(), beforeMove, 'Canceling a captured drag leaves the draft unchanged');
+    assert.deepEqual(await writes(), []);
+    await page.setViewportSize({ width:320, height:844 });
+
+    await close(room);
+    const shortcuts = studio.locator('[data-shortcut-edit]');
+    const shortcutOrder = () => shortcuts.evaluateAll(tiles => tiles.map(tile => tile.dataset.shortcutEdit));
+    const originalShortcuts = await shortcutOrder();
+    assert.notEqual(originalShortcuts[0], loungeLamp);
+    await pointerDown(pinned.locator('.home-reorder'));
+    const firstShortcut = await center(shortcuts.first());
+    await page.mouse.move(firstShortcut.x, firstShortcut.y, { steps:7 });
+    await studio.locator('[data-shortcut-edit][data-home-drop]').waitFor();
+    await page.mouse.up();
+    assert.equal((await shortcutOrder())[0], loungeLamp);
+    assert.equal(await room.count(), 0, 'Dropping a shortcut does not open its editor');
+    await bar.getByRole('button', { name:'Undo last change', exact:true }).tap();
+    assert.deepEqual(await shortcutOrder(), originalShortcuts);
+    const previousOrder = await roomOrder();
+    assert.deepEqual(previousOrder.slice(0, 2), ['studio','lounge']);
+    const roomHandle = studio.locator('[data-edit-focus="reorder-room:studio"]');
+    await roomHandle.press('ArrowRight');
+    assert.deepEqual((await roomOrder()).slice(0, 2), ['lounge','studio']);
+    const lounge = page.locator('.room[data-room=lounge]');
+    await pointerDown(roomHandle);
+    const drop = await center(lounge);
+    await page.mouse.move(drop.x, drop.y, { steps:7 });
+    await page.locator('.room[data-room=lounge][data-home-drop]').waitFor();
+    await page.mouse.up();
+    assert.deepEqual((await roomOrder()).slice(0, 2), ['studio','lounge']);
+    await bar.getByRole('button', { name:'Undo last change', exact:true }).tap();
+    assert.deepEqual((await roomOrder()).slice(0, 2), ['lounge','studio']);
+    await beginSave();
+    assert.match(await review.locator('.home-edit-review').innerText(), /Room order changed/);
+    const summary = review.locator('.home-edit-review-room').filter({ hasText:'Reading studio' });
+    assert.match(await summary.innerText(), /Previously Studio/);
+    assert.match(await summary.innerText(), /Added to room · Reading lamp/);
+    assert.match(await summary.innerText(), /Room shortcuts changed/);
     await finishSave();
-    await studio.getByRole('button',{ name:'Reading studio', exact:true }).waitFor();
-    const override = (await stored()).room_overrides.studio;
-    assert.equal(override.name,'Reading studio');
-    assert.deepEqual(override.additional_entities,[loungeLamp]);
-    assert.equal((await stored()).room_shortcuts.studio[0],loungeLamp);
-    await studio.locator('.quick-button[data-entity="' + loungeLamp + '"]').waitFor();
+    await studio.getByRole('button', { name:'Reading studio', exact:true }).waitFor();
+    const saved = await stored();
+    const override = saved.room_overrides.studio;
+    assert.equal(override.name, 'Reading studio');
+    assert.equal(override.icon, roomGlyph);
+    assert.deepEqual(override.additional_entities, [loungeLamp]);
+    assert.equal(override.entity_names[loungeLamp], 'Reading lamp');
+    assert.equal(override.entity_icons[loungeLamp], deviceTileIcon);
+    assert.equal(override.panel_entity_icons[loungeLamp], devicePanelIcon);
+    assert.ok(saved.room_shortcuts.studio.includes(loungeLamp));
+    assert.deepEqual(saved.room_order.slice(0, 2), ['lounge','studio']);
+    await studio.locator('.quick-button[data-entity="' + loungeLamp + '"] ha-icon[icon="' + deviceTileIcon + '"]').waitFor();
+    await studio.getByRole('button', { name:'Reading studio', exact:true }).tap();
+    const savedRoom = page.getByRole('dialog', { name:'Reading studio', exact:true });
+    await savedRoom.locator('[data-entity="' + loungeLamp + '"] .device-icon[icon="' + devicePanelIcon + '"]').waitFor();
+    await setPopupHeight(savedRoom, '1000px');
+    await page.waitForFunction(expected => document.querySelector('bayit-dashboard')?.shadowRoot
+      .querySelector('dialog[open] .modal-body')?.scrollTop === expected, viewingOffset);
+    await setPopupHeight(savedRoom, '');
+    await close(savedRoom);
 
     await enter();
-    await bar.getByRole('button',{ name:'Add room', exact:true }).tap();
-    const newRoom = setup.getByLabel('New room name',{ exact:true });
+    await editStudio();
+    await editLamp.tap();
+    await chooseVisualIcon(panelIconField);
+    assert.equal(await iconKeyboardPreview(panelIconField).getAttribute('icon'), deviceTileIcon);
+    assert.equal(await roomDeviceGlyph.getAttribute('icon'), deviceTileIcon);
+    assert.equal((await stored()).room_overrides.studio.panel_entity_icons[loungeLamp], devicePanelIcon);
+    await close(room);
+    await beginSave();
+    await review.getByText('Device icons changed · Reading lamp', { exact:true }).waitFor();
+    assert.equal(await review.locator('.home-edit-review-room li').count(), 1);
+    await finishSave();
+    const withDefaultPanelIcon = (await stored()).room_overrides.studio;
+    assert.equal(withDefaultPanelIcon.panel_entity_icons, undefined);
+    assert.equal(withDefaultPanelIcon.entity_icons[loungeLamp], deviceTileIcon);
+    assert.equal(withDefaultPanelIcon.entity_names[loungeLamp], 'Reading lamp');
+
+    await enter();
+    await bar.getByRole('button', { name:'Add room', exact:true }).tap();
+    const addRoomDialog = page.getByRole('dialog', { name:'Add room', exact:true });
+    const roomCatalogue = addRoomDialog.getByLabel('Room to customize', { exact:true });
+    const creation = addRoomDialog.locator('[data-new-room-editor]:not(details)');
+    const newRoom = creation.getByLabel('New room name', { exact:true });
     await newRoom.waitFor();
-    await assertFocus(newRoom);
+    const nameCaption = newRoom.locator('..').getByText('New room name', { exact:true });
+    assert.equal(await nameCaption.evaluate(caption => caption.getRootNode().activeElement === caption), true);
+    await page.keyboard.press('Tab');
+    assert.equal(await newRoom.evaluate(input => input.getRootNode().activeElement === input), true);
+    assert.equal(await addRoomDialog.getByText('General', { exact:true }).count(), 0);
+    assert.equal(await roomCatalogue.count(), 0);
     await newRoom.fill('Garden studio');
-    await setup.getByRole('button',{ name:'Create room', exact:true }).tap();
-    const id = await roomPicker.inputValue();
-    assert.match(id,/^bayit_room_[a-f0-9]{24}$/);
-    assert.equal((await stored()).room_overrides[id],undefined);
-    assert.deepEqual(await writes(),[]);
+    await creation.getByRole('button', { name:'Create room', exact:true }).tap();
+    const contents = addRoomDialog.locator('[data-room-contents]');
+    const id = await contents.getAttribute('data-room-contents');
+    assert.match(id, /^bayit_room_[a-f0-9]{24}$/);
+    assert.equal(await creation.count(), 0);
+    assert.equal(await roomCatalogue.count(), 0);
+    assert.equal((await stored()).room_overrides[id], undefined);
+    await close(addRoomDialog);
+    await beginSave();
+    assert.match(await review.locator('.home-edit-review-room').filter({ hasText:'Garden studio' }).innerText(), /Room added/);
     await finishSave();
-    await page.locator('.room[data-room="' + id + '"]').getByRole('button',{ name:'Garden studio', exact:true }).waitFor();
-    assert.equal((await stored()).room_overrides[id].name,'Garden studio');
+    await page.locator('.room[data-room="' + id + '"]').getByRole('button', { name:'Garden studio', exact:true }).waitFor();
 
     await enter();
-    await bar.getByRole('button',{ name:'Dashboard settings', exact:true }).tap();
-    await setup.getByLabel('Dashboard title',{ exact:true }).waitFor();
-    await close.tap();
-    await setup.waitFor({ state:'hidden' });
-    const editReadingStudio = studio.getByRole('button',{ name:'Edit room · Reading studio', exact:true });
-    const done = bar.getByRole('button',{ name:'Done', exact:true });
-    const unsaved = bar.getByText(/(?:^| · )Unsaved changes$/);
-    const review = page.getByRole('dialog',{ name:'Finish editing', exact:true });
-    await editReadingStudio.tap();
-    await roomName.fill('Discarded studio draft');
-    await roomName.press('Enter');
-    await close.tap();
-    await setup.waitFor({ state:'hidden' });
-    await unsaved.waitFor();
-    await done.tap();
-    await review.getByRole('button',{ name:'Save dashboard', exact:true }).waitFor();
-    assert.equal(await review.locator('bayit-9-strategy-editor').count(),0);
-    assert.deepEqual(await writes(),[]);
-    await review.getByRole('button',{ name:'Close', exact:true }).tap();
-    await review.waitFor({ state:'hidden' });
-    await unsaved.waitFor();
-    await editReadingStudio.tap();
-    assert.equal(await roomName.inputValue(),'Discarded studio draft');
-    await close.tap();
-    await setup.waitFor({ state:'hidden' });
-    await done.tap();
-    await review.getByRole('button',{ name:'Discard draft', exact:true }).tap();
-    await review.waitFor({ state:'hidden' });
+    await bar.getByRole('button', { name:'Dashboard settings', exact:true }).tap();
+    await setup.getByText('General', { exact:true }).waitFor();
+    await close(setup);
+    await editStudio();
+    await roomDetails.tap();
+    await assertDetailsEntry();
+    const restingDetails = await room.boundingBox();
+    await roomName.tap();
+    const keyboardFrames = await roomName.evaluate(async input => {
+      const viewport = window.visualViewport;
+      const popup = input.closest('dialog');
+      const body = popup.querySelector('.modal-body');
+      const root = input.getRootNode();
+      const shell = root.querySelector('.shell');
+      const rooms = root.querySelector('.room-scroll');
+      const bar = root.querySelector('.home-edit-bar');
+      const read = () => {
+        const { top, bottom } = popup.getBoundingClientRect();
+        const field = input.getBoundingClientRect();
+        const pane = body.getBoundingClientRect();
+        const viewTop = viewport.offsetTop;
+        const viewBottom = Math.min(window.innerHeight, viewTop + viewport.height);
+        return { top, bottom, viewTop, viewBottom, scrollTop:body.scrollTop,
+          focused:root.activeElement === input,
+          fieldVisible:field.top >= Math.max(viewTop, pane.top) - 1 && field.bottom <= Math.min(viewBottom, pane.bottom) + 1,
+          barVisibility:getComputedStyle(bar).visibility, touchPoints:navigator.maxTouchPoints,
+          keyboardMode:popup.hasAttribute('data-editor-keyboard'),
+          layoutHeight:window.innerHeight, scale:viewport.scale,
+          home:[shell.clientHeight, rooms.scrollTop, rooms.clientHeight, rooms.scrollHeight,
+            window.scrollY, document.scrollingElement.scrollTop] };
+      };
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const originals = [[viewport, 'offsetTop'], [viewport, 'height'], [window, 'innerHeight']]
+        .map(([target, key]) => [target, key, Object.getOwnPropertyDescriptor(target, key)]);
+      const baseline = read();
+      const layoutHeight = window.innerHeight;
+      const resize = async (offsetTop, height, innerHeight = layoutHeight, event = 'resize') => {
+        const changedLayout = window.innerHeight !== innerHeight;
+        [offsetTop, height, innerHeight].forEach((value, index) => {
+          const [target, key] = originals[index];
+          Object.defineProperty(target, key, { configurable:true, value });
+        });
+        viewport.dispatchEvent(new Event(event));
+        if (changedLayout) window.dispatchEvent(new Event('resize'));
+        await settle();
+        return read();
+      };
+      const restore = () => {
+        for (const [target, key, descriptor] of originals) {
+          if (descriptor) Object.defineProperty(target, key, descriptor);
+          else delete target[key];
+        }
+        viewport.dispatchEvent(new Event('resize'));
+        window.dispatchEvent(new Event('resize'));
+      };
+      let roomy, tight, panned, blurred;
+      try {
+        roomy = await resize(0, 650);
+        tight = await resize(38, 300, 530);
+        panned = await resize(72, 300, 530, 'scroll');
+        input.blur();
+        await settle();
+        blurred = read();
+      } finally {
+        restore();
+      }
+      await settle();
+      return { baseline, roomy, tight, panned, blurred, restored:read() };
+    });
+    const { baseline, roomy, tight, panned, blurred, restored } = keyboardFrames;
+    assert.ok(Math.abs(roomy.top - restingDetails.y) <= 1, 'A roomy keyboard viewport should not move room details');
+    assert.ok(tight.top < roomy.top && tight.bottom - tight.top >= roomy.bottom - roomy.top - 1,
+      'Room details should move up before clipping content that can fit above the keyboard');
+    for (const frame of [roomy, tight, panned]) {
+      assert.ok(frame.top >= frame.viewTop && frame.bottom <= frame.viewBottom && frame.fieldVisible && frame.focused,
+        'Room details and the focused name should fit the keyboard viewport: ' + JSON.stringify(frame));
+      assert.equal(frame.barVisibility, 'hidden');
+    }
+    assert.equal(panned.scrollTop, tight.scrollTop, 'A viewport pan should not reset modal scroll');
+    assert.equal(blurred.focused, false, 'Blur must not refocus the field while the keyboard closes');
+    assert.ok(blurred.top >= blurred.viewTop && blurred.bottom <= blurred.viewBottom,
+      'Room details should remain in the visible viewport while the keyboard closes');
+    for (const [phase, frame] of Object.entries({ roomy, tight, panned, blurred, restored })) {
+      assert.deepEqual(frame.home, baseline.home,
+        'Keyboard viewport changes should not move or reflow Home (' + phase + '): ' + JSON.stringify(frame));
+    }
+    assert.ok(Math.abs(restored.top - restingDetails.y) <= 1, 'Room details should return to their original position');
+    await renameStudio('Discarded studio draft');
+    await inspector.getByRole('button', { name:'Back to room', exact:true }).tap();
+    await inspector.waitFor({ state:'hidden' });
+    await lights.waitFor();
+    await page.waitForFunction(() => document.querySelector('bayit-dashboard')?.shadowRoot.activeElement
+      ?.matches('[data-edit-focus=room-properties]'));
+    assert.equal(await room.getAttribute('aria-label'), 'Discarded studio draft');
+    await roomDetails.tap();
+    await assertDetailsEntry();
+    await close(room);
+    assert.deepEqual(await writes(), []);
+    await beginSave({ reject: true });
+    const reviewCloseErrors = [];
+    const captureReviewError = error => reviewCloseErrors.push(error);
+    page.on('pageerror', captureReviewError);
+    await close(review);
+    page.off('pageerror', captureReviewError);
+    assert.deepEqual(reviewCloseErrors, [], 'a loaded review closes without a strategy editor');
+    assert.match(await bar.locator('.home-edit-caption').innerText(), /Unsaved changes/);
+    await editStudio();
+    assert.equal(await room.getAttribute('aria-label'), 'Discarded studio draft');
+    await close(room);
+    await beginSave({ reject: true });
+    await review.getByRole('button', { name:'Discard draft', exact:true }).tap();
     await mode.waitFor({ state:'detached' });
-    assert.equal((await stored()).room_overrides.studio.name,'Reading studio');
-    assert.deepEqual(await writes(),[]);
+    await studio.getByRole('button', { name:'Reading studio', exact:true }).waitFor();
+    assert.equal((await stored()).room_overrides.studio.name, 'Reading studio');
+    const failedWrites = ['lovelace/config/save', 'lovelace/config/save'];
+    assert.deepEqual((await writes()).map(call => call.type), failedWrites);
 
-    await enter();
-    await editReadingStudio.tap();
-    assert.equal(await roomName.inputValue(),'Reading studio');
-    await close.tap();
-    await setup.waitFor({ state:'hidden' });
-    await done.tap();
-    await mode.waitFor({ state:'detached' });
     await enter();
     await page.keyboard.press('Escape');
     await mode.waitFor({ state:'detached' });
-    assert.deepEqual(await writes(),[]);
-  } finally { await page.close(); }
+    assert.deepEqual((await writes()).map(call => call.type), failedWrites);
+  } finally {
+    await page.close();
+  }
 
-  const member = await browser.newPage({ viewport:{ width:391,height:844 }, hasTouch:true, reducedMotion:'reduce' });
+  const member = await browser.newPage({ viewport:{ width:391, height:844 }, hasTouch:true, reducedMotion:'reduce' });
   try {
     await member.goto(url + '&member');
+    await member.locator('.room[data-room=studio] .room-title').tap();
+    const room = member.getByRole('dialog', { name:'Studio', exact:true });
+    await room.waitFor();
+    assert.equal(await room.locator('[data-role=room-edit]').count(), 0);
+    await room.getByRole('button', { name:'Close', exact:true }).tap();
     await member.locator('.chrome-button[data-role=settings]').tap();
-    await member.getByRole('dialog',{ name:'Appearance', exact:true }).waitFor();
-    assert.equal(await member.getByRole('button',{ name:'Edit dashboard', exact:true }).count(),0);
+    await member.getByRole('dialog', { name:'Appearance', exact:true }).waitFor();
+    assert.equal(await member.getByRole('button', { name:'Edit dashboard', exact:true }).count(), 0);
     await member.locator('bayit-dashboard').evaluate(card => card.setHomeEditing(true));
-    assert.equal(await member.locator('.shell[data-home-editing]').count(),0);
+    assert.equal(await member.locator('.shell[data-home-editing]').count(), 0);
     assert.deepEqual(await member.evaluate(() => window.bayitTest.calls.filter(call =>
-      ['lovelace/config','lovelace/config/save','call_service'].includes(call.type) || call.domain)),[]);
-  } finally { await member.close(); }
+      ['lovelace/config','lovelace/config/save','call_service'].includes(call.type) || call.domain)), []);
+  } finally {
+    await member.close();
+  }
 }
 
 async function assertCompactSettings(browser) {
@@ -4495,66 +4922,71 @@ async function assertCompactSettings(browser) {
     const appearance = dialog.locator('.appearance-preferences');
     const headings = appearance.locator('details > summary');
     assert.match(await headings.nth(0).innerText(), /^רקע הבית/);
-    assert.equal(await headings.nth(1).innerText(), 'סידור מסך הבית');
+    assert.equal(await headings.nth(1).locator('.appearance-layout-label').innerText(), 'סידור מסך הבית');
+    assert.ok((await headings.nth(1).locator('.appearance-layout-current').innerText()).includes('שם החדר'));
     const geometry = await dialog.evaluate(element => {
       const settings = element.querySelector('.settings');
       const rect = node => node.getBoundingClientRect();
       const disclosures = [...settings.querySelectorAll('details')];
-      const systems = [...settings.querySelectorAll('.settings-system > button')];
-      const shortcuts = [...settings.querySelectorAll('.settings-screens > button')];
-      const rows = [...shortcuts, ...systems].map(button => {
+      const system = settings.querySelector('.settings-system > button');
+      const management = [...settings.querySelectorAll('.settings-management button')];
+      const actions = [...management, system].map(button => {
         const glyph = button.querySelector('ha-icon');
         const caption = button.querySelector('span');
         return {
           x:rect(button).x, y:rect(button).y, height:rect(button).height,
-          iconFirst:!!glyph && rect(glyph).right < rect(caption).left,
+          iconFirst:!!glyph && (getComputedStyle(button).direction === 'rtl' ?
+            rect(glyph).left > rect(caption).right : rect(glyph).right < rect(caption).left),
           direction:getComputedStyle(caption).direction,
         };
       });
       const preview = settings.querySelector('.wallpaper-current-preview');
-      const edit = settings.querySelector('.home-edit-entry');
       const finder = element.querySelector('.modal-heading-actions .finder-entry');
-      return { height:rect(element).height, editHeight:rect(edit).height, gap:parseFloat(getComputedStyle(settings).rowGap),
+      return { height:rect(element).height,
         finder: { height:rect(finder).height, label:finder.getAttribute('aria-label') },
-        blocks:[...settings.children].filter(child => child !== edit).map(child => child.className),
+        blocks:[...settings.children].map(child => child.className),
         rows:disclosures.map(detail => [detail.open, rect(detail.querySelector('summary')).height]),
-        systemPositions:systems.map(button => rect(button).y), shortcutCount:shortcuts.length,
-        actions:rows, menuCaptionHeight:rect(systems[0].querySelector('span')).height,
+        management:management.map(button => [button.getAttribute('aria-label'), rect(button).y]),
+        actions, menuCaptionHeight:rect(system.querySelector('span')).height,
         previewWidth:rect(preview).width, previewHeight:rect(preview).height,
         hasOverflow:settings.scrollWidth > settings.clientWidth };
     });
-    assert.deepEqual(geometry.blocks, ['appearance-preferences', 'settings-shortcuts', 'settings-system']);
-    assert.deepEqual(geometry.rows, [[false,52], [false,52]]);
+    assert.deepEqual(geometry.blocks, ['settings-management', 'appearance-preferences', 'settings-system']);
+    assert.deepEqual(geometry.rows, [[false,48], [false,48]]);
     assert.deepEqual([geometry.previewWidth, geometry.previewHeight], [36,28]);
-    assert.equal(geometry.shortcutCount, 6);
-    assert.equal(geometry.systemPositions.length, 2);
-    assert.equal(geometry.systemPositions[0], geometry.systemPositions[1]);
+    assert.deepEqual(geometry.management.map(([label]) => label), ['עריכת הדשבורד', 'התאמת הבית']);
+    assert.ok(geometry.management[0][1] < geometry.management[1][1]);
     assert.ok(geometry.menuCaptionHeight <= 23);
     assert.ok(geometry.actions.every(action => action.height >= 44 && action.iconFirst && action.direction === 'rtl'));
-    for (let index = 0; index < geometry.actions.length; index += 2) {
-      const [first, second] = geometry.actions.slice(index, index + 2);
-      assert.equal(first.y, second.y);
-      assert.ok(first.x < second.x);
-    }
     assert.equal(geometry.hasOverflow, false);
-    assert.ok(geometry.editHeight >= 44);
     assert.ok(geometry.finder.height >= 44);
     assert.equal(geometry.finder.label, 'חיפוש חדרים ומכשירים');
-    assert.ok(geometry.height - geometry.editHeight - geometry.gap <= 442, JSON.stringify(geometry));
+    assert.ok(geometry.height <= 616, JSON.stringify(geometry));
     assert.equal(await dialog.locator('[data-preference]:visible').count(), 0);
     assert.equal(await dialog.locator('[data-wallpaper-choice]').count(), 0);
+    const close = dialog.locator('[data-role=close]');
+    const closeY = (await close.boundingBox()).y;
     await headings.nth(1).press('Enter');
     await dialog.locator('[data-preference="shape"]:visible').first().waitFor();
+    assert.ok(Math.abs((await close.boundingBox()).y - closeY) < 1);
     await headings.nth(1).press('Space');
     assert.equal(await dialog.locator('[data-preference]:visible').count(), 0);
-    await dialog.getByRole('button', { name:'כניסה', exact:true }).tap();
+    assert.equal(await dialog.getByRole('button', { name:'כניסה', exact:true }).count(), 0);
+    await close.tap();
+    await dialog.waitFor({ state:'hidden' });
+    const screensButton = page.locator('.chrome-button[data-role=screens]');
+    const screens = page.getByRole('dialog', { name:'מסכים', exact:true });
+    const entranceLink = screens.getByRole('button', { name:'כניסה', exact:true });
+    await screensButton.tap();
+    assert.equal(await screens.locator('.navigation-screens .navigation-tile').count(), 6);
+    await entranceLink.tap();
     const entrance = page.getByRole('dialog', { name:'כניסה', exact:true });
     await entrance.waitFor();
     assert.equal(new URL(page.url()).hash, '#panel/devices');
     assert.equal(await entrance.evaluate(node => node.hasAttribute('data-pointer-open')), true);
     await entrance.locator('[data-role=close]').press('Enter');
-    await open.press('Enter');
-    await dialog.getByRole('button', { name:'כניסה', exact:true }).press('Enter');
+    await screensButton.press('Enter');
+    await entranceLink.press('Enter');
     await entrance.waitFor();
     assert.equal(await entrance.evaluate(node => node.hasAttribute('data-pointer-open')), false);
     assert.deepEqual(await page.evaluate(() => window.bayitTest.calls), []);
@@ -4566,24 +4998,29 @@ async function assertCompactSettings(browser) {
       const system = dialog.locator('.settings-system');
       const menu = system.getByRole('button', { name: locale === 'he' ? 'תפריט Home Assistant' : 'Home Assistant menu' });
       await menu.waitFor();
-      const layout = await system.evaluate(group => {
-        const [menu, setup] = group.children;
-        const caption = menu.querySelector('span');
-        const area = group.getBoundingClientRect();
-        const rows = [...group.children].map(button => button.getBoundingClientRect());
+      const layout = await dialog.locator('.settings').evaluate(settings => {
+        const buttons = [...settings.querySelectorAll('.settings-action')];
+        const area = settings.getBoundingClientRect();
         return {
-          fits:rows.every(row => row.left >= area.left && row.right <= area.right && row.height >= 44),
-          readable:caption.getBoundingClientRect().height <= 38 && caption.scrollWidth <= caption.clientWidth + 1,
-          sameRow:Math.abs(rows[0].y - rows[1].y) < 1 && rows[0].right <= rows[1].left,
-          direction:getComputedStyle(caption).direction,
-          keyboardOrder:menu.nextElementSibling === setup,
+          fits:buttons.every(button => {
+            const row = button.getBoundingClientRect();
+            return row.left >= area.left && row.right <= area.right && row.height >= 44;
+          }),
+          readable:buttons.every(button => {
+            const caption = button.querySelector('.settings-caption');
+            return caption.scrollWidth <= caption.clientWidth + 1;
+          }),
+          direction:getComputedStyle(settings.querySelector('.settings-system .settings-caption')).direction,
+          menuLast:buttons.at(-1) === settings.querySelector('.settings-system button'),
+          horizontalScroll:settings.scrollWidth > settings.clientWidth,
         };
       });
-      assert.deepEqual(layout, { fits:true, readable:true, sameRow:true, direction:locale === 'he' ? 'rtl' : 'ltr', keyboardOrder:true });
+      assert.deepEqual(layout, { fits:true, readable:true, direction:locale === 'he' ? 'rtl' : 'ltr',
+        menuLast:true, horizontalScroll:false });
 
       await page.emulateMedia({ contrast:'more' });
       const hasContrast = await page.evaluate(() => matchMedia('(prefers-contrast: more)').matches);
-      if (hasContrast) assert.notEqual(await menu.evaluate(button => getComputedStyle(button).borderTopColor), 'rgba(0, 0, 0, 0)');
+      if (hasContrast) assert.notEqual(await system.evaluate(group => getComputedStyle(group).borderTopColor), 'rgba(0, 0, 0, 0)');
       await page.emulateMedia({ contrast:'no-preference' });
       await menu.press('Tab');
       await page.keyboard.press('Shift+Tab');
@@ -4601,6 +5038,77 @@ async function assertDeviceHeading(dialog, name) {
   await status.locator('.current').waitFor();
   await status.getByRole('button', { name: /^(More info|מידע נוסף)$/ }).waitFor();
   assert.equal(await status.locator('.device-name, .device-icon').filter({ visible: true }).count(), 0);
+}
+
+async function assertSetupShortcutConflicts(browser) {
+  const lamp = 'light.demo_lamp';
+  const heater = 'switch.demo_heater';
+  const shelf = 'light.fixture_auto_shelf';
+  for (const words of [
+    { locale:'en', appearance:'Appearance', dialog:'Customize home', save:'Save dashboard',
+      heading:'Conflicting settings', label:'Shortcut order', draft:'Your draft', saved:'Saved settings' },
+    { locale:'he', appearance:'מראה', dialog:'סיום עריכה', save:'שמירת הדשבורד',
+      heading:'הגדרות מתנגשות', compare:'השוואת ערכים', label:'סדר הקיצורים', draft:'הטיוטה שלך',
+      saved:'ההגדרות השמורות' },
+  ]) {
+    const page = await browser.newPage({ viewport:{ width:320, height:640 }, isMobile:true, hasTouch:true, reducedMotion:'reduce' });
+    page.setDefaultTimeout(8000);
+    try {
+      await page.addInitScript(order => sessionStorage.setItem('bayit9-browser-fixture', JSON.stringify({ strategy:{
+        type:'custom:bayit-9', show_unassigned:false, room_shortcuts:{ studio:order },
+      } })), [lamp, heater, shelf]);
+      await page.goto(base + '/fixture-home/home?configuration&room-selection&room-auto-management&locale=' + words.locale);
+      await page.getByRole('button', { name:words.appearance, exact:true }).tap();
+      const dialog = page.getByRole('dialog', { name:words.dialog, exact:true });
+      if (words.locale === 'he') {
+        await page.getByRole('button', { name:'עריכת הדשבורד', exact:true }).tap();
+        const control = page.locator('.room[data-room=studio] [data-shortcut-edit="' + lamp + '"] .home-reorder');
+        const rtl = await control.evaluate(node => getComputedStyle(node.closest('.home-shortcut-edit')).direction === 'rtl');
+        await control.press(rtl ? 'ArrowLeft' : 'ArrowRight');
+      } else {
+        await page.getByRole('button', { name:words.dialog, exact:true }).tap();
+        await dialog.getByText('Room shortcuts', { exact:true }).tap();
+        await dialog.locator('[data-shortcut-room]').selectOption('studio');
+        const first = dialog.getByLabel('Shortcut 1', { exact:true });
+        const second = dialog.getByLabel('Shortcut 2', { exact:true });
+        await first.selectOption('');
+        await second.selectOption(lamp);
+        await first.selectOption(heater);
+      }
+      const save = dialog.getByRole('button', { name:words.save, exact:true });
+      if (words.locale === 'en') await save.waitFor();
+      await page.evaluate(order => {
+        const key = 'bayit9-browser-fixture';
+        const config = JSON.parse(sessionStorage.getItem(key));
+        config.strategy.room_shortcuts.studio = order;
+        sessionStorage.setItem(key, JSON.stringify(config));
+      }, [shelf, lamp, heater]);
+      if (words.locale === 'he') {
+        await page.locator('[data-role=home-edit-done]').tap();
+        await dialog.getByRole('button', { name:words.compare, exact:true }).tap();
+      } else await save.tap();
+      const comparison = dialog.getByRole('region', { name:words.heading, exact:true });
+      const heading = comparison.getByRole('heading', { name:words.heading, exact:true });
+      await heading.waitFor();
+      assert.equal(await heading.evaluate(node => node.getRootNode().activeElement === node), true);
+      assert.equal(await comparison.getByRole('heading', { name:'Studio · ' + words.label, exact:true }).isVisible(), true);
+      assert.deepEqual(await comparison.locator('dt').allTextContents(), [words.draft, words.saved]);
+      const orders = comparison.locator('ol');
+      assert.deepEqual(await orders.nth(0).locator('li').allTextContents(), ['Room heater', 'Desk lamp', 'Shelf lamp']);
+      assert.deepEqual(await orders.nth(1).locator('li').allTextContents(), ['Shelf lamp', 'Desk lamp', 'Room heater']);
+      const geometry = await comparison.locator('dl').evaluate(node => ({
+        order: [...node.children].map(child => child.getBoundingClientRect().left),
+        fits: node.scrollWidth <= node.clientWidth + 1,
+      }));
+      assert.equal(geometry.order[0] > geometry.order[1], words.locale === 'he');
+      assert.equal(geometry.fits, true);
+      if (words.locale === 'he') assert.equal(await save.count(), 0);
+      else assert.equal(await save.isEnabled(), false);
+      assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.type === 'lovelace/config/save')), []);
+    } finally {
+      await page.close();
+    }
+  }
 }
 
 async function assertManualShortcutsSurviveAutomaticMode(browser) {
@@ -4688,6 +5196,53 @@ async function assertManualShortcutsSurviveAutomaticMode(browser) {
       assert.deepEqual([await first.inputValue(), await second.inputValue()], ['', '']);
       assert.deepEqual((await save()).room_shortcuts.studio, []);
       await waitForShortcuts([]);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function assertHomeShortcutGuide(browser) {
+  for (const [locale, command, openNamed, tap, hold] of [
+    ['en', 'Turn on', 'Open Desk dimmer', 'Tap', 'Touch and hold'],
+    ['he', 'הדלקה', 'פתיחת Desk dimmer', 'לחיצה קצרה', 'לחיצה ארוכה'],
+  ]) {
+    const page = await browser.newPage({ viewport: { width:320, height:844 }, hasTouch:true });
+    try {
+      await page.goto(base + '/fixture-home/home?configuration&shortcut-detail-target&locale=' + locale);
+      const shortcut = page.locator('.room[data-room=studio] .quick-button[data-entity="light.demo_lamp"]');
+      await shortcut.waitFor();
+      const marker = shortcut.locator('.shortcut-tap-chevron');
+      const setConnection = connected => page.evaluate(connected => {
+        window.bayitTest.setFixtureConnection(true, connected);
+      }, connected);
+      const tapKind = () => shortcut.getAttribute('data-shortcut-tap');
+      assert.equal(await tapKind(), 'command');
+      const description = await shortcut.getAttribute('aria-description');
+      assert.ok(description.includes(command));
+      assert.ok(description.includes(openNamed));
+      assert.equal(await marker.isVisible(), false);
+
+      await page.locator('.chrome-button[data-role=screens]').tap();
+      const guide = page.locator('dialog[open] .shortcut-guide');
+      await guide.locator('summary').tap();
+      const roomPicker = guide.locator('select');
+      await roomPicker.selectOption({ label:'Studio' });
+      const action = guide.locator('li').filter({ hasText:'Desk lamp' });
+      assert.deepEqual(await action.locator('dt').allTextContents(), [tap, hold]);
+      assert.deepEqual(await action.locator('dd').allTextContents(), [command, openNamed]);
+      await setConnection(false);
+      await shortcut.and(page.locator('[data-shortcut-tap=panel]')).waitFor();
+      assert.equal(await marker.isVisible(), true);
+      assert.notEqual(await action.locator('dd').first().textContent(), command);
+      assert.equal(await action.locator('dd').last().textContent(), openNamed);
+      await setConnection(true);
+      await shortcut.and(page.locator('[data-shortcut-tap=command]')).waitFor();
+      assert.equal(await action.locator('dd').first().textContent(), command);
+      await roomPicker.selectOption({ label:'Den' });
+      assert.notEqual(await action.locator('dd').last().textContent(), openNamed);
+      assert.equal(await guide.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+      assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.domain)), []);
     } finally {
       await page.close();
     }
@@ -4904,7 +5459,8 @@ async function assertWideHomeAlignment(browser) {
         const box = node.getBoundingClientRect();
         return [Math.round(box.left), Math.round(box.width)];
       };
-      return { rooms:coords(grid), nav:coords(slots[0].parentElement), buttons:slots.map(button => coords(button)[0]) };
+      return { rooms:coords(grid), nav:coords(slots[0].parentElement),
+        buttons:slots.map(button => ({ role:button.dataset.role, box:coords(button) })) };
     });
   };
   for (const locale of ['en','he']) {
@@ -4921,9 +5477,13 @@ async function assertWideHomeAlignment(browser) {
         const geometry=await measurements(page);
         assert.deepEqual(geometry.rooms,[inset,span]);
         assert.deepEqual(geometry.nav,[inset,span]);
-        assert.equal(geometry.buttons.length,6);
-        assert.equal(geometry.buttons[0],inset);
-        assert.ok(Math.abs(geometry.buttons[5] - inset - (span+8)*5/6)<=1);
+        assert.equal(geometry.buttons.length,7);
+        assert.equal(geometry.buttons.at(-2).role,'screens');
+        assert.equal(geometry.buttons.at(-1).role,'settings');
+        assert.ok(geometry.buttons[0].box[0] - inset <= 3);
+        const [last, buttonWidth] = geometry.buttons.at(-1).box;
+        assert.ok(Math.abs(last + buttonWidth - inset - span) <= 3);
+        assert.ok(geometry.buttons.every(({ box }, index) => !index || geometry.buttons[index - 1].box[0] < box[0]));
       }
       await page.goto(url+'&wide-alignment=unsupported');
       const defaultWide=await measurements(page);
@@ -4931,7 +5491,7 @@ async function assertWideHomeAlignment(browser) {
       assert.ok(defaultWide.nav[0]>defaultWide.rooms[0]);
       await page.goto(url+left+'&editor');
       const he=locale==='he';
-      await page.getByText(he?'מראה':'Appearance',{exact:true}).click();
+      await page.getByText(he?'הגדרות מראה משותפות':'Shared appearance settings',{exact:true}).click();
       const setting=page.getByRole('checkbox',{name:he?'הצמדת הדשבורד לשמאל במסכים רחבים':'Align dashboard to the left on wide screens',exact:true});
       assert.equal(await setting.isChecked(),true);
       await setting.uncheck();
@@ -5022,6 +5582,10 @@ async function assertClassicRoomTitleLanes(browser) {
       const box = room.getBoundingClientRect();
       const title = room.querySelector('.room-name');
       const titleButton = title.closest('.room-title').getBoundingClientRect();
+      const titleBounds = title.getBoundingClientRect();
+      const icon = (room.querySelector('.room-turn-off > ha-icon') ?? room.querySelector('.room-title > ha-icon')).getBoundingClientRect();
+      const count = room.querySelector('.room-count').getBoundingClientRect();
+      const titleStyle = getComputedStyle(title);
       const range = document.createRange();
       range.selectNodeContents(title);
       const words = [...range.getClientRects()];
@@ -5031,6 +5595,10 @@ async function assertClassicRoomTitleLanes(browser) {
       return {
         id:room.dataset.room, x:box.x, top:box.top, width:box.width, height:box.height,
         titleHeight:titleButton.height, titleText:title.textContent,
+        labelStyle:[titleStyle.fontFamily,titleStyle.fontSize,titleStyle.fontWeight,titleStyle.lineHeight,titleStyle.textAlign],
+        labelBottom:box.bottom - titleBounds.bottom,
+        labelBesideCount:titleBounds.left >= count.right,
+        labelCenterOffset:(titleBounds.left + titleBounds.right - icon.left - count.right) / 2,
         labelLines:new Set(words.map(word => Math.round(word.top))).size,
         titleContained:words.every(word => word.top >= titleButton.top - 1 && word.bottom <= box.bottom + 1),
         buttonOverlap:words.some(word => buttons.some(button => overlaps(word,button))),
@@ -5089,12 +5657,26 @@ async function assertClassicRoomTitleLanes(browser) {
         assert.equal(new Set(regular.cards.map(item=>item.x)).size,2);
         assert.equal(new Set(regular.cards.map(item=>item.top)).size,5);
         assert.equal(new Set(regular.cards.map(item=>item.height)).size,1);
-        assert.ok(regular.cards.every(item=>item.titleHeight === 31 && !item.buttonOverlap));
+        assert.ok(regular.cards.every(item=>item.titleHeight === 31 && item.labelBesideCount && !item.buttonOverlap));
+        for (const item of regular.cards) {
+          assert.deepEqual(item.labelStyle, ['sans-serif','12px','700','13.2px','center']);
+        }
         const split = regular.cards.find(room=>room.id === 'fixture_room_0');
         assert.equal(split.labelLines,2);
         assert.equal(split.titleText,locale === 'he' ? 'חדר\nפנאי' : 'Media\nRoom');
       }
 
+      await page.setViewportSize({ width:430, height:800 });
+      await page.goto(source + '10');
+      await cards.nth(9).waitFor();
+      const larger = (await grid()).cards.find(room => room.id === 'fixture_room_0');
+      assert.deepEqual(larger.labelStyle, ['sans-serif','14px','700','15.4px','center']);
+      assert.equal(larger.labelLines, 2);
+      assert.equal(larger.labelBesideCount, false);
+      assert.ok(Math.abs(larger.labelBottom - 42) <= 1 && Math.abs(larger.labelCenterOffset) <= 1, JSON.stringify(larger));
+      assert.ok(larger.titleContained && !larger.buttonOverlap);
+
+      await page.setViewportSize({ width:390, height:800 });
       await page.goto(source + '1&header');
       await cards.first().waitFor();
       const singleHeader = await grid();
@@ -5399,7 +5981,8 @@ async function assertSharedHeaterLevelInterop(browser) {
       await activeChoice(2).waitFor();
       await page.evaluate(()=>window.bayitTest.rejectNextLevel());
       await choice(6).tap();
-      await panel.getByText(he ? 'הפעולה לא הושלמה.' : 'Could not complete the action.',{exact:true}).waitFor();
+      await panel.getByText(he ? /^Fixture step heater · עוצמת חימום .*6.* · הבקשה נכשלה$/
+        : /^Fixture step heater · Heating level .*6.* · Request failed$/).waitFor();
       await activeChoice(2).waitFor();
 
       const blocked = panel.locator('.heat-level-choice:disabled').getByText('6',{exact:true});
@@ -5651,11 +6234,11 @@ async function assertHeaterLevelTimeoutFeedback(browser) {
 
 async function assertDashboardSaveKeepsPendingProfile(browser) {
   const labels = [
-    { locale:'en', appearance:'Appearance', setup:'Customize home', title:'Dashboard title', profiles:'Boiler and heater controls',
+    { locale:'en', appearance:'Appearance', setup:'Customize home', general:'General', title:'Dashboard title', profiles:'Boiler and heater controls',
       add:'Add profile', edit:'Edit', cancel:'Cancel', device:'Heating device', name:'Display name',
       timer:'Timer', start:'Scheduled start script', presets:'Preset minutes', save:'Save dashboard', profileSave:'Save profile',
       hint:'Save this profile or cancel its changes before saving the dashboard.', invalid:'Use preset minutes within' },
-    { locale:'he', appearance:'מראה', setup:'התאמת הבית', title:'שם הדשבורד', profiles:'שליטה בדוד ובתנורים',
+    { locale:'he', appearance:'מראה', setup:'התאמת הבית', general:'כללי', title:'שם הדשבורד', profiles:'שליטה בדוד ובתנורים',
       add:'הוספת בקר', edit:'עריכה', cancel:'ביטול', device:'מכשיר חימום', name:'שם לתצוגה',
       timer:'טיימר', start:'סקריפט הפעלה עם זמן', presets:'הגדרות דקות מהירות', save:'שמירת הדשבורד', profileSave:'שמירת בקר',
       hint:'שמרו את הבקר או בטלו את השינויים בו לפני שמירת הדשבורד.', invalid:'בחרו דקות בטווח' },
@@ -5686,7 +6269,7 @@ async function assertDashboardSaveKeepsPendingProfile(browser) {
       const open = async () => {
         await button(words.appearance, page).press('Enter');
         await button(words.setup, page).press('Enter');
-        await field(words.title).waitFor();
+        await setup.getByText(words.general, { exact:true }).press('Enter');
       };
       const persist = async () => {
         await Promise.all([page.waitForEvent('load'), save.press('Enter')]);
@@ -6715,7 +7298,7 @@ async function assertToolbarLockPalette(browser) {
       ['Fixture security', '.toolbar-device', '.device-icon'],
       ['Fixture entrance', '.tile-row', '.tile-mark > ha-icon'],
     ]) {
-      if (name === 'Fixture entrance') await page.getByRole('button', { name: 'Appearance', exact: true }).tap();
+      if (name === 'Fixture entrance') await page.locator('.chrome-button[data-role=screens]').tap();
       await page.getByRole('button', { name, exact: true }).tap();
       const panel = page.getByRole('dialog', { name, exact: true });
       const row = panel.locator(stateNode);
@@ -7135,6 +7718,14 @@ async function assertToolbarPressAcrossReplacement(browser) {
     await page.mouse.up();
     await assertOpen();
 
+    const screens = page.locator('.chrome-button[data-role=screens]');
+    await press(screens);
+    assert.ok(await replace());
+    await page.mouse.up();
+    await page.getByRole('dialog',{ name:'Screens', exact:true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '#panel/bayit9-screens');
+    assert.equal(await page.evaluate(() => window.fixturePopupOpens), 1);
+
     for (const method of ['click','keyboard']) {
       await page.goto(url);
       if (method === 'click') await weather.click();
@@ -7476,6 +8067,151 @@ async function assertReportedCoverMotion(browser) {
   }
 }
 
+async function assertActionSpecificNotices(browser) {
+  const device = 'cover.demo_shade';
+  for (const locale of ['en', 'he']) {
+    const he = locale === 'he';
+    const page = await browser.newPage({ viewport:{width:320,height:844}, hasTouch:true, reducedMotion:'reduce' });
+    try {
+      await page.clock.install();
+      await page.goto(base + '/fixture-home/home?configuration&cover-grid&cover-feedback&locale=' + locale);
+      const studio = page.getByRole('button', { name:'Studio', exact:true });
+      const room = page.getByRole('dialog', {name:'Studio', exact:true});
+      const note = page.locator('[data-role=modal-notice]');
+      const shade = room.locator('.device[data-entity="' + device + '"]');
+      const open = shade.locator('button[data-action=open]');
+      const light = room.getByRole('button', { name:'Desk lamp · ' + (he ? 'הדלקה' : 'Turn on'), exact:true });
+      const update = (state, position) => page.evaluate(([id, state, position]) => {
+        window.bayitTest.setFixtureAttributes(id, {current_position:position});
+        window.bayitTest.setRoomState(id, state);
+      }, [device, state, position]);
+      const complete = async index => {
+        await page.evaluate(index => window.bayitTest.finishCover(index), index);
+        await update('open', 100);
+        await page.clock.runFor(230);
+      };
+      const opening = he ? 'Window shade · פתיחה · שולח בקשה…' : 'Window shade · Open · Sending request…';
+      const lightDone = he ? 'Desk lamp · הדלקה · בוצע' : 'Desk lamp · Turn on · Confirmed';
+
+      await studio.tap();
+      await open.tap();
+      await note.filter({hasText:opening}).waitFor();
+      await light.tap();
+      await note.filter({hasText:lightDone}).waitFor();
+      await complete(0);
+      assert.equal(await note.textContent(), lightDone, 'An older cover result must not replace a later light result');
+      await update('closed', 0);
+      await open.tap();
+      await note.filter({hasText:opening}).waitFor();
+      await room.locator('[data-role=close]').tap();
+      await room.waitFor({state:'hidden'});
+      await page.locator('.chrome-button[data-role=screens]').tap();
+      await page.getByRole('dialog', {name:he ? 'מסכים' : 'Screens', exact:true}).waitFor();
+      await complete(1);
+      assert.equal(await note.textContent(), '', 'A result from the room must not appear in the Screens popup');
+      assert.equal(await page.locator('[data-role=page-notice]').textContent(), '');
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function assertInFlowNoticeFooter(browser) {
+  const page = await browser.newPage({
+    viewport:{width:390,height:844}, isMobile:true, hasTouch:true, reducedMotion:'reduce',
+  });
+  const dashboard = page.locator('bayit-dashboard');
+  const pageNotice = page.locator('[data-role=page-notice]');
+  const short = 'תאורת סלון · הדלקה · בוצע';
+  const long = 'תאורת פינת הישיבה במרפסת בקומה העליונה · בקשת הדלקה נשלחה, ממתין לאישור מהמכשיר';
+  const announce = message => dashboard.evaluate((card, value) => card.announce(value), message);
+  const measure = () => pageNotice.evaluate(async notice => {
+    // Give the footer's ResizeObserver a frame to update the room budget.
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+    const shell = notice.parentElement;
+    const scroller = shell.querySelector('.room-scroll');
+    const rooms = shell.querySelectorAll('.rooms > .room');
+    const banner = notice.getBoundingClientRect();
+    const style = getComputedStyle(notice);
+    const range = document.createRange();
+    range.selectNodeContents(notice);
+    const scrollRoot = document.scrollingElement;
+    return {
+      count:rooms.length, roomHeight:rooms[0].getBoundingClientRect().height,
+      lastRoomBottom:rooms[rooms.length - 1].getBoundingClientRect().bottom,
+      gridBottom:scroller.getBoundingClientRect().bottom, gridOverflow:scroller.scrollHeight - scroller.clientHeight,
+      footerTop:banner.top, footerBottom:banner.bottom, footerHeight:banner.height, row:style.gridRowStart,
+      background:[style.backgroundColor, style.backgroundImage],
+      lines:new Set([...range.getClientRects()].map(rect => rect.top)).size,
+      footerOverflow:notice.scrollWidth - notice.clientWidth,
+      documentOverflow:scrollRoot.scrollHeight - scrollRoot.clientHeight, viewportBottom:window.innerHeight,
+    };
+  });
+  const transparent = ['rgba(0, 0, 0, 0)', 'none'];
+  const checkFooter = state => {
+    const metrics = JSON.stringify(state);
+    assert.equal(state.row, '3', metrics);
+    assert.deepEqual(state.background, transparent, metrics);
+    assert.ok(state.footerHeight > 0 && state.footerBottom <= state.viewportBottom + 1, metrics);
+    assert.ok(state.footerTop + 1 >= state.gridBottom && state.documentOverflow <= 1, metrics);
+  };
+  try {
+    await page.goto(base + '/fixture-home/home?room-status&locale=he');
+    await page.locator('.rooms > .room').last().waitFor();
+    const before = await measure();
+    assert.equal(before.count, 10);
+    assert.equal(before.footerHeight, 0);
+    assert.ok(before.gridOverflow <= 1 && before.documentOverflow <= 1, JSON.stringify(before));
+
+    await announce(short);
+    assert.equal(await pageNotice.textContent(), short);
+    const showing = await measure();
+    checkFooter(showing);
+    assert.equal(showing.lines, 1);
+    assert.ok(showing.gridOverflow <= 1 && showing.lastRoomBottom <= showing.footerTop + 1, JSON.stringify(showing));
+
+    await announce('');
+    assert.deepEqual(await measure(), before, 'Clearing the footer must restore the fitting Home grid');
+
+    await page.setViewportSize({width:320,height:690});
+    await announce(long);
+    const narrow = await measure();
+    checkFooter(narrow);
+    assert.ok(narrow.lines > 1 && narrow.footerOverflow <= 1, JSON.stringify(narrow));
+
+    await page.getByRole('button', {name:'חדר הפנאי', exact:true}).tap();
+    const dialog = page.getByRole('dialog', {name:'חדר הפנאי', exact:true});
+    const body = dialog.locator('.modal-body');
+    const modalNotice = dialog.locator('[data-role=modal-notice]');
+    await body.locator('[data-role=content]').evaluate(content => { content.style.minBlockSize = '900px'; });
+    await announce(short);
+    assert.equal(await pageNotice.textContent(), '');
+    assert.equal(await modalNotice.textContent(), short);
+    const modalFooter = await modalNotice.evaluate(notice => {
+      const body = notice.previousElementSibling;
+      const style = getComputedStyle(notice);
+      const footer = notice.getBoundingClientRect();
+      const bodyBottom = body.getBoundingClientRect().bottom;
+      const dialogBottom = notice.closest('dialog').getBoundingClientRect().bottom;
+      body.scrollTop = body.scrollHeight;
+      return {
+        isAfterBody:notice.parentElement.matches('dialog') && body.matches('.modal-body'),
+        background:[style.backgroundColor, style.backgroundImage], scrolled:body.scrollTop,
+        bodyBottom, dialogBottom, footerTop:footer.top, footerBottom:footer.bottom,
+        footerTopAfterScroll:notice.getBoundingClientRect().top,
+      };
+    });
+    assert.equal(modalFooter.isAfterBody, true);
+    assert.deepEqual(modalFooter.background, transparent);
+    assert.ok(modalFooter.scrolled > 0 && modalFooter.footerTop + 1 >= modalFooter.bodyBottom &&
+      modalFooter.footerBottom <= modalFooter.dialogBottom + 1 &&
+      modalFooter.footerTopAfterScroll === modalFooter.footerTop, JSON.stringify(modalFooter));
+  } finally {
+    await page.close();
+  }
+}
+
 async function assertCoverEndpointConfirmation(browser) {
   const entity = 'cover.demo_shade';
   for (const [width, locale] of [[320, 'he'], [391, 'en']]) {
@@ -7493,7 +8229,6 @@ async function assertCoverEndpointConfirmation(browser) {
         window.bayitTest.setRoomState(entity,state);
       }, {entity,state,current_position});
       const he = locale === 'he';
-      const confirmed = he ? 'המצב של Window shade עודכן.' : 'Window shade updated.';
       for (const [step, action, moving, terminal, target, position, from, initialPosition] of [
         [0,'open','opening','open',100,67,'open',24], [1,'close','closing','closed',0,41,'open',100],
         [2,'open','opening','open',100,67,'closed',undefined], [3,'close','closing','closed',0,41,'open',undefined],
@@ -7523,7 +8258,8 @@ async function assertCoverEndpointConfirmation(browser) {
         assert.equal(await tile.getAttribute('aria-busy'), 'true', 'Still moving at the endpoint');
         await update(terminal, target);
         await page.clock.runFor(200);
-        await note.filter({hasText:confirmed}).waitFor();
+        const verb = action === 'open' ? (he ? 'פתיחה' : 'Open') : (he ? 'סגירה' : 'Close');
+        await note.filter({hasText:'Window shade · ' + verb + ' · ' + (he ? 'בוצע' : 'Confirmed')}).waitFor();
         assert.equal(await tile.getAttribute('aria-busy'), 'false');
         assert.equal(await tile.getAttribute('data-cover-motion'), null);
         assert.match(await current.textContent(), new RegExp(target + '%'));
@@ -7666,6 +8402,47 @@ async function assertMountedDeviceVisibility(browser) {
   }
 }
 
+async function assertDiscreteFanSpeed(browser) {
+  const id = 'fan.fixture_three_speeds';
+  for (const locale of ['en', 'he']) {
+    const page = await browser.newPage({viewport:{width:320,height:775},hasTouch:true,reducedMotion:'reduce'});
+    page.setDefaultTimeout(8000);
+    const dialog = page.locator('dialog.modal[open]:not(.confirm)');
+    const device = dialog.locator('.device[data-entity="' + id + '"]');
+    const slider = device.locator('input[data-action=set_percentage]');
+    const apply = device.locator('button[data-action=set_percentage]');
+    const report = (state, percentage) => page.evaluate(([entityId, stateValue, speed]) => {
+      window.bayitTest.setRoomState(entityId,stateValue);
+      window.bayitTest.setFixtureAttributes(entityId,{percentage:speed});
+    }, [id,state,percentage]);
+    try {
+      await page.goto(base + '/fixture-home/home?configuration&discrete-fan-speed&locale=' + locale + '#device/studio/' + id);
+      assert.equal(await slider.inputValue(), '0', 'an off fan must not show the last remembered speed');
+      assert.equal(await slider.getAttribute('max'), '3');
+      for (const position of [33, 66]) {
+        await slider.press('ArrowUp');
+        assert.equal(await slider.getAttribute('aria-valuetext'), position + '%');
+      }
+      await apply.tap();
+      await page.waitForFunction(entityId => window.bayitTest.calls.some(call => call.target?.entity_id === entityId),id);
+      await device.and(dialog.locator('[aria-busy=true]')).waitFor();
+      assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.type === 'call_service')), [{
+        type:'call_service', domain:'fan', service:'set_percentage', service_data:{percentage:66}, target:{entity_id:id},
+      }]);
+      await report('on',66);
+      await device.and(dialog.locator('[aria-busy=false]')).waitFor();
+      assert.equal(await slider.getAttribute('aria-valuetext'), '66%');
+      await page.evaluate(entityId => window.bayitTest.setFixtureAttributes(entityId,
+        { percentage:51, percentage_step:100 / 99 }), id);
+      await slider.and(dialog.locator('input[max="99"]')).waitFor();
+      assert.equal(await slider.getAttribute('aria-valuetext'), '51%');
+      await report('unavailable',51);
+      await slider.waitFor({state:'hidden'});
+      assert.equal(await page.evaluate(() => window.bayitTest.calls.filter(call => call.type === 'call_service').length),1);
+    } finally { await page.close(); }
+  }
+}
+
 async function assertDisconnectedDeviceCommands(browser) {
   const devices = [
     { entity:'cover.demo_shade', flags:'configuration&cover-grid&cover-feedback',
@@ -7678,6 +8455,8 @@ async function assertDisconnectedDeviceCommands(browser) {
       const page = await browser.newPage({viewport:{width:391,height:844},hasTouch:true,reducedMotion:'reduce'});
       page.setDefaultTimeout(8000);
       const dialog = page.locator('.modal[open]');
+      const connectionNotice = dialog.locator('[data-role=panel-connection]');
+      const homeNotice = page.locator('[data-role=home-connection]');
       const buttonFor = id => dialog.locator('[data-entity="' + entity + '"] button[data-action="' + id + '"]');
       const actions = () => page.evaluate(() => window.bayitTest.calls.filter(request => request.type === 'call_service'));
       try {
@@ -7693,6 +8472,9 @@ async function assertDisconnectedDeviceCommands(browser) {
           button.click();
         });
         await buttonFor(action).and(page.locator(':visible:disabled')).waitFor();
+        await connectionNotice.waitFor();
+        assert.match(await connectionNotice.textContent(), locale === 'he' ? /החיבור ל־Home Assistant נותק/ : /Connection to Home Assistant lost/);
+        assert.equal(await homeNotice.isVisible(), false);
         assert.deepEqual(await actions(), []);
 
         const more = dialog.getByRole('button', {name:locale === 'he' ? 'מידע נוסף' : 'More info', exact:true});
@@ -7701,6 +8483,7 @@ async function assertDisconnectedDeviceCommands(browser) {
         assert.deepEqual(await actions(), []);
 
         await page.evaluate(() => window.bayitTest.setFixtureConnection(true, true));
+        await connectionNotice.waitFor({state:'hidden'});
         await visibleCommand.evaluate(button => {
           const dashboard = document.querySelector('bayit-dashboard');
           const update = dashboard.update;
@@ -7731,6 +8514,56 @@ async function assertDisconnectedDeviceCommands(browser) {
       }
     }
   }
+}
+
+async function assertConnectionStatusSurfaces(browser) {
+  const page = await browser.newPage({ viewport:{width:320,height:690}, isMobile:true, hasTouch:true, reducedMotion:'reduce' });
+  const home = page.locator('[data-role=home-connection]');
+  const panel = page.locator('[data-role=panel-connection]');
+  const confirmation = page.locator('[data-role=confirm-connection]');
+  const connect = connected => page.evaluate(value => window.fixtureTransport.change(value), connected);
+  try {
+    await page.goto(base + '/fixture-home/home?configuration&lock-status-palette&locale=he');
+    await page.locator('.room-title').first().waitFor();
+    await page.evaluate(async () => {
+      const card = document.querySelector('bayit-dashboard');
+      const connection = Object.assign(new EventTarget(), { connected:true });
+      card.hass = { ...card._hass, connected:true, connection };
+      window.fixtureTransport = { change(connected) {
+        connection.connected = connected;
+        connection.dispatchEvent(new Event(connected ? 'ready' : 'disconnected'));
+      } };
+      await new Promise(requestAnimationFrame);
+    });
+    assert.equal(await home.isVisible(), false);
+    await connect(false);
+    await home.waitFor();
+    await page.locator('.room-title').first().tap();
+    await panel.waitFor();
+    assert.equal(await home.isVisible(), false);
+    await page.locator('dialog.modal[open] [data-role=close]').tap();
+    await home.waitFor();
+
+    await connect(true);
+    await home.waitFor({state:'hidden'});
+    await page.locator('.quick-button[data-entity="lock.fixture_entry"]').press('Shift+Enter');
+    const unlock = page.locator('dialog.modal[open] button[data-action=unlock]');
+    await unlock.tap();
+    const confirm = page.locator('dialog.confirm[open]');
+    await confirm.waitFor();
+    await connect(false);
+    await confirmation.waitFor();
+    assert.equal(await panel.isVisible(), false);
+    const accept = confirm.locator('[data-role=accept]');
+    assert.equal(await accept.isDisabled(), true);
+    await accept.evaluate(button => button.click());
+    assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(request => request.type === 'call_service')), []);
+    await connect(true);
+    await confirmation.waitFor({state:'hidden'});
+    assert.equal(await accept.isEnabled(), true);
+    await confirm.locator('[data-role=abort]').tap();
+    await confirm.waitFor({state:'hidden'});
+  } finally { await page.close(); }
 }
 
 async function assertAdditionalAutomaticRoomDevices(browser) {
@@ -8011,6 +8844,145 @@ async function assertRoomMirrorPlacement(browser) {
 }
 
 
+async function assertToolbarPopupEditing(browser) {
+  const original = { type:'custom:bayit-9', toolbar:[
+    { kind:'overview', id:'overview-first', label:'Primary overview', entities:['light.demo_lamp'] },
+    { kind:'overview', id:'overview-second', label:'Second overview', placement:'settings' },
+    { kind:'settings', id:'appearance' },
+  ] };
+  const automatic = { type:'custom:bayit-9' };
+  const cases = [
+    { locale:'en', edit:'Edit popup', title:'Edit Primary overview', field:'Button label', contents:'Panel contents',
+      screens:'Screens', manage:'Edit toolbar and screens', back:'Back to popup', backScreens:'Back to screens',
+      layout:'Toolbar layout', placement:'Show in', save:'Save dashboard', device:'Device', addDevice:'Add device' },
+    { locale:'he', edit:'עריכת חלונית', title:'עריכת Primary overview', field:'תווית הכפתור', contents:'תוכן החלונית',
+      screens:'מסכים', manage:'עריכת הסרגל והמסכים', back:'חזרה לחלונית', backScreens:'חזרה למסכים',
+      layout:'פריסת הסרגל', placement:'מקום הצגה', save:'שמירת הדשבורד', device:'מכשיר', addDevice:'הוספת מכשיר' },
+  ];
+  async function fixturePage(strategy, words) {
+    const page = await browser.newPage({ viewport:{ width:320, height:700 }, hasTouch:true, reducedMotion:'reduce' });
+    page.setDefaultTimeout(8000);
+    await page.addInitScript(strategy => {
+      const key = 'bayit9-browser-fixture';
+      if (!sessionStorage.getItem(key)) sessionStorage.setItem(key, JSON.stringify({ strategy }));
+    }, strategy);
+    await page.goto(base + '/fixture-home/home?configuration&setup-account=owner&locale=' + words.locale);
+    return page;
+  }
+  const saved = page => page.evaluate(() => JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy);
+  const writes = page => page.evaluate(() => window.bayitTest.calls.filter(request =>
+    request.type === 'lovelace/config/save' || request.type === 'call_service' || request.domain));
+  const named = (scope, name) => scope.getByRole('button', { name, exact:true });
+  const dialog = (page, title) => page.getByRole('dialog', { name:title, exact:true });
+
+  for (const words of cases) {
+    const page = await fixturePage(original, words);
+    try {
+      const launcher = page.locator('.chrome-button[data-role=overview]');
+      const popup = dialog(page, 'Primary overview');
+      const pencil = named(popup, words.edit);
+      const form = dialog(page, words.title);
+      const field = form.getByLabel(words.field, { exact:true });
+      await launcher.tap();
+      await pencil.waitFor();
+      assert.equal(new URL(page.url()).hash, '#panel/overview-first');
+      await pencil.tap();
+      await field.waitFor();
+      assert.equal(await field.inputValue(), 'Primary overview');
+      assert.equal(await form.getByLabel(words.layout, { exact:true }).count(), 0);
+      assert.equal(await form.getByLabel(words.placement, { exact:true }).inputValue(), 'toolbar');
+      assert.equal(await field.evaluate(el => el.getRootNode().activeElement === el), false);
+      assert.ok(await form.evaluate(el => {
+        const body = el.querySelector('.modal-body');
+        return body.scrollWidth <= body.clientWidth + 1;
+      }));
+      assert.deepEqual(await saved(page), original);
+      assert.deepEqual(await writes(page), []);
+
+      await field.fill('Room controls updated');
+      await field.blur();
+      await named(form, words.back).tap();
+      await popup.waitFor();
+      assert.equal(new URL(page.url()).hash, '#panel/overview-first');
+      assert.equal(await pencil.evaluate(el => el.getRootNode().activeElement === el), true);
+      await pencil.tap();
+      assert.equal(await field.inputValue(), 'Room controls updated');
+      assert.deepEqual(await saved(page), original);
+      assert.deepEqual(await writes(page), []);
+      await Promise.all([page.waitForEvent('load'), named(form, words.save).tap()]);
+      await named(page, 'Room controls updated').waitFor();
+      const updated = await saved(page);
+      assert.deepEqual(updated.toolbar, [{ ...original.toolbar[0], label:'Room controls updated' }, ...original.toolbar.slice(1)]);
+
+      const screensLauncher = page.locator('.chrome-button[data-role=screens]');
+      const screens = dialog(page, words.screens);
+      await screensLauncher.tap();
+      await named(screens, 'Second overview').tap();
+      await named(dialog(page, 'Second overview'), words.edit).tap();
+      const second = dialog(page, words.locale === 'he' ? 'עריכת Second overview' : 'Edit Second overview');
+      assert.equal(await second.getByLabel(words.field, { exact:true }).inputValue(), 'Second overview');
+      await second.getByLabel(words.contents, { exact:true }).selectOption('entities');
+      await second.getByLabel(words.device, { exact:true }).selectOption('light.demo_lamp');
+      await named(second, words.addDevice).tap();
+      assert.deepEqual(await saved(page), updated);
+      await Promise.all([page.waitForEvent('load'), named(second, words.save).tap()]);
+      assert.deepEqual((await saved(page)).toolbar,
+        [updated.toolbar[0], { ...updated.toolbar[1], entities:['light.demo_lamp'] }, updated.toolbar[2]]);
+      await screensLauncher.tap();
+      await named(screens, words.manage).tap();
+      const manage = dialog(page, words.manage);
+      await manage.getByLabel(words.layout, {exact:true}).waitFor();
+      await named(manage, words.backScreens).tap();
+      await screens.waitFor();
+      await screens.locator('[data-role=close]').tap();
+      await screens.waitFor({state:'hidden'});
+      await launcher.tap();
+      const updatedPopup = dialog(page, 'Room controls updated');
+      await named(updatedPopup, words.edit).waitFor();
+      await page.locator('bayit-dashboard').evaluate(card => {
+        card.hass = { ...card._hass, user:{ ...card._hass.user, is_admin:false } };
+      });
+      assert.equal(await named(updatedPopup, words.edit).count(), 0);
+      assert.equal(await updatedPopup.isVisible(), true);
+      assert.deepEqual(await writes(page), []);
+    } finally {
+      await page.close();
+    }
+
+    const autoPage = await fixturePage(automatic, words);
+    try {
+      const launcher = autoPage.locator('.chrome-button[data-role=activity]');
+      await launcher.tap();
+      const panelName = await launcher.getAttribute('aria-label');
+      const panel = dialog(autoPage, panelName);
+      await named(panel, words.edit).tap();
+      const editor = dialog(autoPage, (words.locale === 'he' ? 'עריכת ' : 'Edit ') + panelName);
+      const label = editor.getByLabel(words.field, {exact:true});
+      assert.equal(await label.inputValue(), '');
+      assert.equal(await editor.getByLabel(words.placement, {exact:true}).count(), 0);
+      assert.equal(await editor.getByLabel(words.contents, {exact:true}).count(), 0);
+      assert.ok(await named(editor, words.save).isDisabled());
+      assert.deepEqual(await saved(autoPage), automatic);
+      assert.deepEqual(await writes(autoPage), []);
+      await label.fill('Activity direct edit');
+      await label.blur();
+      await Promise.all([autoPage.waitForEvent('load'), named(editor, words.save).tap()]);
+      await named(autoPage, 'Activity direct edit').waitFor();
+      const changes = await saved(autoPage);
+      assert.equal(changes.toolbar, undefined);
+      assert.deepEqual(changes.toolbar_overrides, { activity:{ label:'Activity direct edit' } });
+      await autoPage.goto(base + '/fixture-home/home?configuration&member&setup-account=member&locale=' + words.locale);
+      await named(autoPage, 'Activity direct edit').tap();
+      const member = dialog(autoPage, 'Activity direct edit');
+      await member.waitFor();
+      assert.equal(await named(member, words.edit).count(), 0);
+      assert.deepEqual(await writes(autoPage), []);
+    } finally {
+      await autoPage.close();
+    }
+  }
+}
+
 async function assertToolbarLinksKeepTheirScreenIdentity(browser) {
   const labels = [
     { locale:'en', appearance:'Appearance', setup:'Customize home', toolbar:'Toolbar and extra screens',
@@ -8118,9 +9090,9 @@ async function assertToolbarLinksKeepTheirScreenIdentity(browser) {
 async function assertToolbarPanelContentsDrafts(browser) {
   const labels = [
     { locale:'en', appearance:'Appearance', setup:'Customize home', toolbar:'Toolbar and extra screens',
-      contents:'Panel contents', language:'Language', label:'Button label', save:'Save dashboard', sections:'Panel sections' },
+      contents:'Panel contents', general:'General', language:'Language', label:'Button label', save:'Save dashboard', sections:'Panel sections' },
     { locale:'he', appearance:'מראה', setup:'התאמת הבית', toolbar:'סרגל ומסכים נוספים',
-      contents:'תוכן החלונית', language:'שפה', label:'תווית הכפתור', save:'שמירת הדשבורד', sections:'קבוצות בחלונית' },
+      contents:'תוכן החלונית', general:'כללי', language:'שפה', label:'תווית הכפתור', save:'שמירת הדשבורד', sections:'קבוצות בחלונית' },
   ];
   const grouped = { id:'fixture-controls', kind:'devices', placement:'settings', label:'Household controls', sections:[
     { id:'lighting', kind:'devices', title:'Desk lighting', entities:[{ entity:'light.demo_lamp', role:'light_tile' }] },
@@ -8163,6 +9135,7 @@ async function assertToolbarPanelContentsDrafts(browser) {
       await mode.selectOption('automatic');
       await button(selected.label).tap();
       await mode.selectOption('automatic');
+      await setup.getByText(words.general, { exact:true }).tap();
       await field(words.language).selectOption(words.locale);
       await button(grouped.label).tap();
       await mode.selectOption('sections');
@@ -8200,10 +9173,10 @@ async function assertToolbarPanelContentsDrafts(browser) {
 
 const adoptionLocales = [
   { locale:'en', appearance:'Appearance', setup:'Customize home', rooms:'Rooms', roomName:'Room display name',
-    title:'Dashboard title', save:'Save dashboard', toolbar:'Toolbar and extra screens', layout:'Toolbar layout',
+    general:'General', title:'Dashboard title', save:'Save dashboard', toolbar:'Toolbar and extra screens', layout:'Toolbar layout',
     overview:'Home overview', energy:'Energy', close:'Close' },
   { locale:'he', appearance:'מראה', setup:'התאמת הבית', rooms:'חדרים', roomName:'שם החדר לתצוגה',
-    title:'שם הדשבורד', save:'שמירת הדשבורד', toolbar:'סרגל ומסכים נוספים', layout:'פריסת הסרגל',
+    general:'כללי', title:'שם הדשבורד', save:'שמירת הדשבורד', toolbar:'סרגל ומסכים נוספים', layout:'פריסת הסרגל',
     overview:'מבט על הבית', energy:'אנרגיה', close:'סגירה' },
 ];
 
@@ -8234,6 +9207,7 @@ async function assertLegacyOptionsRoundTrip(browser) {
       await setup.getByText(words.rooms, { exact:true }).tap();
       assert.equal(await setup.getByLabel(words.roomName, { exact:true }).inputValue(), importedRoom);
       assert.deepEqual(await savedConfig(), stored, 'Reading and drafting must leave the effective legacy strategy in storage');
+      await setup.getByText(words.general, { exact:true }).tap();
       const title = setup.getByLabel(words.title, { exact:true });
       await title.fill(draftTitle);
       await title.press('Tab');
@@ -8287,9 +9261,9 @@ async function assertAutomaticToolbarRoutesSurviveCustomization(browser) {
       await checkOverview('#panel/overview');
       await page.reload();
       await lamp.waitFor();
-      await page.goto(url + '#fixture-appearance');
-      await settings.waitFor();
-      await button(words.overview, settings).tap();
+      await page.goto(url);
+      await page.locator('.chrome-button[data-role=screens]').tap();
+      await button(words.overview, page.locator('.home-navigation')).tap();
       await lamp.waitFor();
       assert.equal(new URL(page.url()).hash, '#panel/overview');
       await button(words.close, overview).tap();
@@ -8616,8 +9590,8 @@ async function assertToolbarCompactHistoryChart(browser, isOverview) {
     const chart = popup.locator('.toolbar-history-chart');
     try {
       await page.goto(url);
-      await page.locator('.toolbar-actions button[data-role=settings]').tap();
-      await page.getByRole('button',{name:panelName, exact:true}).tap();
+      await page.locator('.toolbar-actions button[data-role=screens]').tap();
+      await page.locator('.home-navigation').getByRole('button',{name:panelName, exact:true}).tap();
       await chart.locator('path.room-temperature-line').first().waitFor();
       const calls = () => page.evaluate(() => window.bayitTest.calls);
       const history = (await calls()).find(call => call.type === 'history/history_during_period');
@@ -8793,11 +9767,11 @@ async function assertOverviewPopupHeaderIcon(browser) {
     const page = await browser.newPage({ viewport:{width:391,height:844}, hasTouch:true, reducedMotion:'reduce' });
     page.setDefaultTimeout(8000);
     const url = base + '/fixture-home/home?toolbar-panels&compact-entrance-status&compact-overview-status&locale=' + locale;
-    const settings = page.locator('.chrome-button[data-role=settings]');
-    const overview = page.locator('.settings-screens').getByRole('button', { name:'Fixture Overview', exact:true });
+    const screens = page.locator('.chrome-button[data-role=screens]');
+    const overview = page.locator('.navigation-screens').getByRole('button', { name:'Fixture Overview', exact:true });
     const popup = page.getByRole('dialog', { name:'Fixture Overview', exact:true });
     const checkPopup = async expected => {
-      await settings.tap();
+      await screens.tap();
       await overview.waitFor();
       assert.equal(await overview.locator('ha-icon').getAttribute('icon'), launcherIcon);
       await overview.tap();
@@ -8813,20 +9787,19 @@ async function assertOverviewPopupHeaderIcon(browser) {
       const field = page.getByLabel(he ? 'סמל בכותרת החלונית' : 'Popup header icon', { exact:true });
       const draft = () => page.evaluate(() => window.latest);
       const overviewEntry = config => config.toolbar.find(entry => entry.kind === 'overview');
-      assert.equal(await field.inputValue(), panelIcon);
-      assert.equal(await field.getAttribute('placeholder'), launcherIcon);
-      await field.fill('mdi:clipboard-list-outline');
-      await field.blur();
+      const chosen = 'mdi:clock-outline';
+      assert.equal(await iconKeyboardPreview(field).getAttribute('icon'), panelIcon);
+      await chooseVisualIcon(field, chosen, 'status');
       const edited = await draft();
-      assert.equal(overviewEntry(edited).panel_icon, 'mdi:clipboard-list-outline');
+      assert.equal(overviewEntry(edited).panel_icon, chosen);
       assert.equal(overviewEntry(edited).icon, undefined);
-      await field.fill('');
-      await field.blur();
+      await chooseVisualIcon(field);
+      assert.equal(await iconKeyboardPreview(field).getAttribute('icon'), launcherIcon);
       const cleared = await draft();
       assert.equal(overviewEntry(cleared).panel_icon, undefined);
       assert.equal(overviewEntry(cleared).icon, undefined);
 
-      for (const [config, expected] of [[edited, 'mdi:clipboard-list-outline'], [cleared, launcherIcon]]) {
+      for (const [config, expected] of [[edited, chosen], [cleared, launcherIcon]]) {
         await page.goto(url);
         await page.evaluate(config => window.bayitTest.reviseStrategy({}, config), config);
         await checkPopup(expected);
@@ -8845,8 +9818,8 @@ async function assertEntranceStackedLock(browser) {
       const page = await browser.newPage({ viewport:{width,height:844}, hasTouch:true, reducedMotion:'reduce' });
       try {
         await page.goto(url + '&entrance-stacked-lock&locale=' + locale);
-        await page.locator('.toolbar-actions button[data-role=settings]').tap();
-        await page.getByRole('button',{name:'Front entrance',exact:true}).tap();
+        await page.locator('.toolbar-actions button[data-role=screens]').tap();
+        await page.locator('.home-navigation').getByRole('button',{name:'Front entrance',exact:true}).tap();
         const dialog = page.getByRole('dialog',{name:'Front entrance',exact:true});
         const section = dialog.locator('.toolbar-section[data-stacked-lock-actions]');
         const card = section.locator('.compact-status-lock');
@@ -9144,7 +10117,7 @@ async function assertMediaRemotePower(browser) {
     const media = rtl ? 'מדיה' : 'Media';
     const openRemote = async flags => {
       await page.goto(url + flags);
-      await page.getByRole('button', { name: rtl ? 'מראה' : 'Appearance', exact: true }).tap();
+      await page.locator('.chrome-button[data-role=screens]').tap();
       await page.getByRole('button', { name: media, exact: true }).tap();
       return page.getByRole('dialog', { name: media, exact: true }).locator('.media-remote');
     };
@@ -9301,7 +10274,7 @@ async function assertEnergyPopupPlacement(browser) {
       await toggle.uncheck();
       assert.equal(await configured(),false);
       const headerIcon = page.getByLabel(he ? 'סמל בכותרת החלונית' : 'Popup header icon', { exact:true });
-      assert.equal(await headerIcon.inputValue(),'mdi:lightning-bolt');
+      assert.equal(await iconKeyboardPreview(headerIcon).getAttribute('icon'),'mdi:lightning-bolt');
       const editedEntry = () => page.evaluate(() => window.latest.toolbar.find(item => item.kind === 'energy'));
       const centerPicker = page.getByRole('checkbox',{
         name:he?'מרכוז החלונית כשמוצגים כרטיסי מדידה':'Center the popup with reading cards',exact:true,
@@ -9311,12 +10284,10 @@ async function assertEnergyPopupPlacement(browser) {
       assert.equal((await editedEntry()).popup_position,'center');
       await centerPicker.uncheck();
       assert.equal((await editedEntry()).popup_position,undefined);
-      await headerIcon.fill('mdi:flash-outline');
-      await headerIcon.blur();
-      assert.equal((await editedEntry()).panel_icon,'mdi:flash-outline');
+      await chooseVisualIcon(headerIcon, 'mdi:lightning-bolt-outline', 'devices');
+      assert.equal((await editedEntry()).panel_icon,'mdi:lightning-bolt-outline');
       assert.equal((await editedEntry()).icon,'mdi:meter-electric-outline');
-      await headerIcon.fill('');
-      await headerIcon.blur();
+      await chooseVisualIcon(headerIcon);
       assert.equal((await editedEntry()).panel_icon,undefined);
       await page.goto(url+compact+center+'&editor');
       await page.getByText(he?'סרגל ומסכים נוספים':'Toolbar and extra screens',{exact:true}).tap();
@@ -12133,12 +13104,14 @@ async function assertLightStatusRefresh(browser) {
       await waitEnabled();
       await refresh.tap();
       await lightDialog.locator('.light-status-refresh[aria-busy=true]').waitFor();
-      await lightDialog.getByText(he ? 'מבקש עדכון למצב המנורה…' : 'Requesting light status…', { exact: true }).waitFor();
+      await lightDialog.getByText(he ? 'Pendant lamp · רענון מצב המנורה · שולח בקשה…'
+        : 'Pendant lamp · Refresh light status · Sending request…', { exact: true }).waitFor();
       await refresh.evaluate(control=>control.onclick());
       assert.deepEqual(await calls(),[{type:'call_service',domain:'button',service:'press',service_data:{},target:{entity_id:helper}}]);
       await page.evaluate(()=>window.bayitTest.finishLightStatusRefresh());
       await waitEnabled();
-      await lightDialog.getByText(he ? 'נשלחה בקשה לרענון מצב המנורה.' : 'Light status refresh requested.', { exact: true }).waitFor();
+      await lightDialog.getByText(he ? 'Pendant lamp · רענון מצב המנורה · הבקשה התקבלה'
+        : 'Pendant lamp · Refresh light status · Request accepted', { exact: true }).waitFor();
       await page.keyboard.press('Escape');
       await lightDialog.waitFor({state:'hidden'});
       await page.locator('.light-status-refresh').waitFor({state:'hidden'});
@@ -12251,7 +13224,8 @@ async function assertKitchenBoilerQuickPower(browser) {
 
       await page.evaluate(()=>window.bayitTest.rejectNextBoilerAction());
       await tile.tap();
-      await room.getByText(he ? 'הפעולה לא הושלמה.' : 'Could not complete the action.',{exact:true}).waitFor();
+      await room.getByText(he ? 'Quick boiler · הפעלה ידנית · הבקשה נכשלה'
+        : 'Quick boiler · Manual power on · Request failed', {exact:true}).waitFor();
       assert.equal(await tile.getAttribute('aria-pressed'),'false');
       assert.equal(await tile.getAttribute('aria-busy'),'false');
 
@@ -12727,6 +13701,10 @@ async function assertPopupCloseFocus(browser) {
     pointerOpen: button.closest('dialog').hasAttribute('data-pointer-open'),
     ring: getComputedStyle(button).outlineStyle === 'solid',
   }));
+  const sourceFocus = target => target.evaluate(button => ({
+    focused: button.getRootNode().activeElement === button,
+    ring: getComputedStyle(button).outlineStyle === 'solid',
+  }));
   const closePanel = async () => {
     await close.tap();
     await dialog.waitFor({ state:'hidden' });
@@ -12755,10 +13733,11 @@ async function assertPopupCloseFocus(browser) {
     assert.deepEqual(await focusState(), { closeFocused:true, pointerOpen:false, ring:true });
     await page.keyboard.press('Enter');
     await dialog.waitFor({ state:'hidden' });
-    assert.equal(await title.evaluate(button => button.getRootNode().activeElement === button), true);
+    assert.deepEqual(await sourceFocus(title), { focused:true, ring:true });
     await page.keyboard.press('Enter');
     assert.deepEqual(await focusState(), { closeFocused:true, pointerOpen:false, ring:true });
     await closePanel();
+    assert.deepEqual(await sourceFocus(title), { focused:true, ring:false });
 
     await settings.tap();
     assert.deepEqual(await focusState(), { closeFocused:true, pointerOpen:true, ring:false });
@@ -12768,10 +13747,245 @@ async function assertPopupCloseFocus(browser) {
     await page.getByRole('dialog', { name:'Window shade', exact:true }).waitFor();
     assert.equal((await focusState()).pointerOpen, false);
     await closePanel();
+    assert.deepEqual(await sourceFocus(title), { focused:true, ring:false });
 
     assert.deepEqual(await page.evaluate(() => window.bayitTest.calls), []);
   } finally {
     await page.close();
+  }
+}
+
+async function assertTouchPopupDismissal(browser) {
+  const page = await browser.newPage({
+    viewport:{width:390,height:720}, isMobile:true, hasTouch:true, reducedMotion:'reduce',
+  });
+  page.setDefaultTimeout(8000);
+  const chromium = browser.browserType().name() === 'chromium';
+  const url = base + '/fixture-home/home?configuration&popup-scroll-memory';
+  const launcher = page.getByRole('button', { name:'Studio', exact:true });
+  const dialog = page.locator('dialog.modal:not(.confirm)[open]');
+  const body = dialog.locator('.modal-body');
+  const neutral = body.locator('[data-gesture-fixture=neutral]');
+  const nested = body.locator('[data-gesture-fixture=nested]');
+  const slider = body.locator('[data-gesture-fixture=slider]');
+  const control = body.getByRole('button', { name:'Fixture tap target', exact:true });
+  const cdp = chromium ? await page.context().newCDPSession(page) : undefined;
+
+  async function swipe(target, { dx = 0, dy, steps = 2, jitter = 0, cancel = false }) {
+    if (cdp) {
+      const box = await target.boundingBox();
+      assert.ok(box, 'gesture origin must have a box');
+      const x = Math.round(box.x + box.width / 2);
+      const y = Math.round(box.y + box.height / 2);
+      const send = (type, moveX, moveY) => cdp.send('Input.dispatchTouchEvent', {
+        type, touchPoints: ['touchStart', 'touchMove'].includes(type) ? [{x:moveX,y:moveY,id:1}] : [],
+      });
+      await send('touchStart', x, y);
+      if (jitter) await send('touchMove', x, y + jitter);
+      for (let step = 1; step <= steps; step++) {
+        await send('touchMove', x + dx * step / steps, y + dy * step / steps);
+      }
+      await send(cancel ? 'touchCancel' : 'touchEnd');
+    } else {
+      // Playwright WebKit only exposes touch taps. Exercise the same event
+      // lifecycle here, with native scrolling asserted through Chromium CDP.
+      return target.evaluate((element, motion) => {
+        const { left, top, width, height } = element.getBoundingClientRect();
+        const touch = (x, y) => ({
+          identifier:1, target:element, clientX:left + width / 2 + x, clientY:top + height / 2 + y,
+        });
+        const send = (type, point, active) => element.dispatchEvent(Object.assign(
+          new Event(type, { bubbles:true, composed:true, cancelable:true }),
+          { changedTouches:[point], touches:active ? [point] : [] },
+        ));
+        let movePrevented = false;
+        const move = (x, y) => {
+          if (!send('touchmove', touch(x, y), true)) movePrevented = true;
+        };
+        send('touchstart', touch(0, 0), true);
+        if (motion.jitter) move(0, motion.jitter);
+        for (let step = 1; step <= motion.steps; step++) {
+          move(motion.dx * step / motion.steps, motion.dy * step / motion.steps);
+        }
+        send(motion.cancel ? 'touchcancel' : 'touchend', touch(motion.dx, motion.dy), false);
+        return movePrevented;
+      }, { dx, dy, steps, jitter, cancel });
+    }
+  }
+
+  const scrollTo = top => body.evaluate(async (element, value) => {
+    element.scrollTop = value;
+    await new Promise(requestAnimationFrame);
+    return element.scrollTop;
+  }, top);
+
+  try {
+    await page.goto(url);
+    await launcher.tap();
+    await dialog.waitFor();
+    await body.locator('[data-role=content]').evaluate(content => {
+      const fixture = document.createElement('div');
+      fixture.innerHTML = '<div data-gesture-fixture="neutral" style="height:185px"></div>' +
+        '<button style="height:36px" type="button">Fixture tap target</button>' +
+        '<input style="display:block;height:38px" aria-label="Fixture slider" data-gesture-fixture="slider" type="range">' +
+        '<div data-gesture-fixture="nested" style="height:70px;overflow-y:auto;overscroll-behavior:contain">' +
+        '<div style="height:550px"></div></div><div style="height:720px"></div>';
+      const tapTarget = fixture.querySelector('button');
+      tapTarget.dataset.taps = '0';
+      tapTarget.addEventListener('click', () => tapTarget.dataset.taps = String(Number(tapTarget.dataset.taps) + 1));
+      content.prepend(fixture);
+    });
+    assert.ok(await body.evaluate(element => element.scrollHeight - element.clientHeight > 500));
+
+    const movePrevented = await swipe(neutral, {dy:-110, steps:4, jitter:5});
+    await dialog.waitFor();
+    assert.equal(new URL(page.url()).hash, '#room-studio');
+    if (chromium) {
+      await page.waitForFunction(() => document.querySelector('bayit-dashboard').shadowRoot
+        .querySelector('dialog[open] .modal-body').scrollTop > 20);
+    } else {
+      assert.equal(movePrevented, false, 'downward jitter must not claim the following upward scroll');
+    }
+
+    assert.ok(await scrollTo(60) >= 55);
+    await swipe(neutral, {dy:135});
+    await dialog.waitFor();
+    assert.equal(new URL(page.url()).hash, '#room-studio', 'reaching the top mid-gesture must not close');
+    await scrollTo(0);
+
+    const isolatedMovePrevented = await swipe(nested, {dy:130});
+    await dialog.waitFor();
+    assert.equal(new URL(page.url()).hash, '#room-studio', 'a nested contained list owns gestures even at its top');
+    if (!chromium) assert.equal(isolatedMovePrevented, false, 'the popup must leave contained scroll gestures alone');
+    await nested.evaluate(element => { element.scrollTop = 75; });
+    await swipe(nested, {dy:130});
+    await dialog.waitFor();
+    await swipe(slider, {dy:123});
+    await dialog.waitFor();
+    await swipe(neutral, {dx:105,dy:24});
+    await dialog.waitFor();
+    await swipe(neutral, {dy:120,cancel:true});
+    await dialog.waitFor();
+    await swipe(neutral, {dy:24});
+    await dialog.waitFor();
+
+    await control.tap();
+    assert.equal(await control.getAttribute('data-taps'), '1');
+    const tapTarget = await control.elementHandle();
+    try {
+      await swipe(control, {dy:67});
+      await dialog.waitFor({state:'hidden'});
+      await page.waitForFunction(() => !location.hash);
+      assert.equal(await tapTarget.getAttribute('data-taps'), '1', 'a swipe must not click its starting control');
+    } finally { await tapTarget.dispose(); }
+    assert.ok(await launcher.evaluate(element => element.getRootNode().activeElement === element));
+
+    await launcher.tap();
+    await dialog.waitFor();
+    await body.locator('[data-role=content]').evaluate(content => { content.style.minBlockSize = '950px'; });
+    assert.ok(await scrollTo(170) >= 165);
+    await swipe(dialog.locator('.modal-header h2'), {dy:125});
+    await dialog.waitFor({state:'hidden'});
+    await page.waitForFunction(() => !location.hash);
+
+    await page.goto(base + '/fixture-home/home?configuration&lock-status-palette');
+    await page.locator('.quick-button[data-entity="lock.fixture_entry"]').press('Shift+Enter');
+    await dialog.locator('button[data-action=unlock]').tap();
+    const confirmation = page.locator('dialog.confirm[open]');
+    await confirmation.waitFor();
+    await swipe(confirmation.locator('.modal-header h2'), {dy:130});
+    await confirmation.waitFor();
+    await confirmation.locator('[data-role=abort]').tap();
+    await confirmation.waitFor({state:'hidden'});
+    assert.deepEqual(await page.evaluate(() =>
+      window.bayitTest.calls.filter(request => request.type === 'call_service')), []);
+  } finally {
+    await cdp?.detach();
+    await page.close();
+  }
+}
+
+async function assertPopupFitsVisibleViewport(browser) {
+  const cases = [['en', ''], ['he', '&embedded-popup-card']];
+  for (const [locale, mode] of cases) {
+    const page = await browser.newPage({
+      viewport:{width:390,height:844}, isMobile:true, hasTouch:true, reducedMotion:'reduce',
+    });
+    const roomDialog = page.locator('dialog.modal:not(.confirm)[open]');
+    const confirm = page.locator('dialog.confirm[open]');
+    const resize = (top, height, event = 'resize', scale = 1) => page.evaluate(metrics =>
+      window.setFixtureVisualViewport(metrics), {top, height, event, scale});
+    const frame = dialog => dialog.evaluate(node => {
+      const {top, bottom} = node.getBoundingClientRect();
+      const body = node.querySelector('.modal-body');
+      return {top, bottom, scrollTop:body.scrollTop, scrollRange:body.scrollHeight - body.clientHeight};
+    });
+    try {
+      await page.goto(base + '/fixture-home/home?configuration&lock-status-palette&locale=' + locale + mode);
+      await page.evaluate(() => {
+        const viewport = window.visualViewport;
+        let metrics = {top: viewport.offsetTop, height:viewport.height, scale:viewport.scale};
+        Object.defineProperties(viewport, {
+          offsetTop:{get:() => metrics.top},
+          height:{get:() => metrics.height},
+          scale:{get:() => metrics.scale},
+        });
+        window.setFixtureVisualViewport = updated => {
+          metrics = updated;
+          viewport.dispatchEvent(new Event(updated.event));
+        };
+      });
+      const launcher = page.locator('.room[data-room=studio] .room-title');
+      await launcher.tap();
+      await roomDialog.waitFor();
+      await roomDialog.locator('[data-role=content]').evaluate(content => {
+        const text = content.ownerDocument.createElement('input');
+        text.type = 'text';
+        text.dataset.viewportFixture = '';
+        const tail = content.ownerDocument.createElement('div');
+        tail.style.height = '800px';
+        content.prepend(text);
+        content.append(tail);
+        text.focus({preventScroll:true});
+      });
+      const normal = await frame(roomDialog);
+      const homeFrame = () => page.locator('.shell').evaluate(shell => {
+        const rooms = shell.querySelector('.room-scroll');
+        return [shell.getBoundingClientRect().bottom, rooms.clientHeight, rooms.scrollHeight];
+      });
+      const fullHome = await homeFrame();
+      assert.ok(normal.top < 240);
+      await resize(240, 280);
+      assert.deepEqual(await homeFrame(), fullHome, 'The visual viewport must not introduce more Home scrolling');
+      const withKeyboard = await frame(roomDialog);
+      assert.ok(withKeyboard.top >= 248 && withKeyboard.bottom <= 504 && withKeyboard.scrollRange > 100,
+        'The visual viewport must contain the room popup: ' + JSON.stringify(withKeyboard));
+      assert.equal(await page.locator('[data-viewport-fixture]').evaluate(input =>
+        input.getRootNode().activeElement === input), true);
+      await roomDialog.locator('.modal-body').evaluate(body => { body.scrollTop = 74; });
+      await resize(280, 280, 'scroll');
+      const panned = await frame(roomDialog);
+      assert.ok(panned.top >= 288 && panned.bottom <= 544, JSON.stringify(panned));
+      assert.equal(panned.scrollTop, 74);
+      await resize(210, 300, 'resize', 1.4);
+      const zoomed = await frame(roomDialog);
+      assert.ok(Math.abs(zoomed.top - normal.top) <= 1, JSON.stringify({normal,zoomed}));
+      await resize(0, 844);
+      const restored = await frame(roomDialog);
+      assert.ok(Math.abs(restored.top - normal.top) <= 1, JSON.stringify({normal,restored}));
+      await roomDialog.locator('[data-role=close]').tap();
+      await roomDialog.waitFor({state:'hidden'});
+
+      await page.locator('.quick-button[data-entity="lock.fixture_entry"]').press('Shift+Enter');
+      await roomDialog.locator('button[data-action=unlock]').tap();
+      await confirm.waitFor();
+      await resize(218, 280);
+      const confirmation = await frame(confirm);
+      assert.ok(confirmation.top >= 226 && confirmation.bottom <= 482, JSON.stringify(confirmation));
+      await confirm.locator('[data-role=abort]').tap();
+      await confirm.waitFor({state:'hidden'});
+      assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.filter(call => call.type === 'call_service')), []);
+    } finally { await page.close(); }
   }
 }
 
@@ -13197,12 +14411,9 @@ async function assertRoomPanelDeviceIcon(browser) {
       const field = he ? 'סמל בחלונית החדר' : 'Icon in the room panel';
       assert.equal(await editor.getByLabel(field,{exact:true}).count(),0);
       await editor.getByText(disclosure,{exact:true}).tap();
-      const input = editor.getByLabel(field,{exact:true});
-      await input.fill('invalid-icon');
-      await input.press('Enter');
-      assert.equal(await input.evaluate(element => element.checkValidity()),false);
-      await input.fill(panelIcon);
-      await input.press('Enter');
+      const trigger = editor.getByRole('button',{name:field,exact:true});
+      assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), shared);
+      await chooseVisualIcon(trigger, panelIcon, 'lighting');
       await save(editor);
       await page.locator('.room[data-room=studio] .quick-button[data-entity="light.demo_lamp"] ha-icon[icon="' + shared + '"]').waitFor();
       await roomIcon('Studio',panelIcon);
@@ -13213,9 +14424,9 @@ async function assertRoomPanelDeviceIcon(browser) {
       await page.goto(url);
       await openEditor();
       await editor.getByText(disclosure,{exact:true}).tap();
-      assert.equal(await input.inputValue(),panelIcon);
-      await editor.getByRole('button',{name:he?'שימוש בסמל המשותף':'Use shared icon',exact:true}).tap();
-      assert.equal(await input.inputValue(),'');
+      assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), panelIcon);
+      await chooseVisualIcon(trigger);
+      assert.equal(await iconKeyboardPreview(trigger).getAttribute('icon'), shared);
       await save(editor);
       await roomIcon('Studio',shared);
       const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy.room_overrides.studio);
@@ -13527,9 +14738,9 @@ async function assertHomeHeaterShortcut(browser) {
 async function assertAutomationStopHandoff(browser) {
   const labels = {
     en: { toolbar:'Automations', start:'Start script', stop:'Stop script', confirm:'Confirm', close:'Close',
-      waiting:'Stop requested · waiting for start confirmation', expired:'Stop request expired. Check the script and try again.' },
+      waiting:'Stop requested · waiting for start confirmation', expired:'Arrival scene · Stop script · The stop request expired' },
     he: { toolbar:'אוטומציות', start:'הפעלת תרחיש', stop:'עצירת תרחיש', confirm:'אישור', close:'סגירה',
-      waiting:'בקשת עצירה · ממתין לאישור ההפעלה', expired:'תוקף בקשת העצירה פג. בדקו את מצב התרחיש ונסו שוב.' },
+      waiting:'בקשת עצירה · ממתין לאישור ההפעלה', expired:'Arrival scene · עצירת תרחיש · תוקף בקשת העצירה פג' },
   };
   for (const [locale, names] of Object.entries(labels)) {
     const page = await browser.newPage({ viewport:{ width:320, height:844 }, hasTouch:true });
@@ -13653,6 +14864,8 @@ try {
       }
     };
 
+    await run('Action-specific notices and scope', () => assertActionSpecificNotices(browser));
+    await run('In-flow notification footer', () => assertInFlowNoticeFooter(browser));
     await run('Cover endpoint confirmation', () => assertCoverEndpointConfirmation(browser));
     await run('Heater level feedback after delayed acknowledgement', () => assertHeaterLevelTimeoutFeedback(browser));
 
@@ -13684,6 +14897,9 @@ try {
       console.log(engine + ': popup scroll survives reload and remains scoped to the room and dashboard');
     });
 
+    await run('Touch popup dismissal and native scrolling', () => assertTouchPopupDismissal(browser));
+    await run('Popups fit the keyboard viewport', () => assertPopupFitsVisibleViewport(browser));
+
     await run('Compact Settings geometry', async () => {
       await assertCompactSettings(browser);
     });
@@ -13706,11 +14922,15 @@ try {
 
     await run('Device controls after registry updates', () => assertMountedDeviceVisibility(browser));
     await run('Cover and light devices while reconnecting', () => assertDisconnectedDeviceCommands(browser));
+    await run('Discrete fan speed controls', () => assertDiscreteFanSpeed(browser));
+    await run('Visible connection status and command confirmation', () => assertConnectionStatusSurfaces(browser));
 
     await run('Overview climate discovery', async () => {
       await assertOverviewClimateDiscovery(browser);
       console.log(engine + ': editable active climate discovery, passive rows and live scope');
     });
+
+    await run('Home shortcut actions guide', () => assertHomeShortcutGuide(browser));
 
     await run('Home shortcuts and compact light controls', async () => {
       await assertManualShortcutsSurviveAutomaticMode(browser);
@@ -13762,7 +14982,7 @@ try {
       await assertNativeRoomLightHold(browser);
       console.log(engine + ': opt-in native room light holds, regular taps, focus and room isolation');
       await assertRoomDeviceIcons(browser);
-      console.log(engine + ': per-room device icon editing, native picker, fallback and reset');
+      console.log(engine + ': per-room visual icon keyboard, default and reset');
     });
 
     await run('Room layout and keyboard navigation', async () => {
@@ -13791,10 +15011,11 @@ try {
     });
 
     await run('Shortcut editor distinguishes same-named rooms and popups', () => assertDuplicateShortcutEditorLabels(browser));
+    await run('Setup compares conflicting shortcut orders', () => assertSetupShortcutConflicts(browser));
     await run('Device appearance edits retain focus and distinguish same-named devices', () => assertDeviceDisplayPickerAndFocus(browser));
     await run('Room setup distinguishes same-named devices in sections and power settings', () => assertRoomTargetLabels(browser));
     await run('Room membership actions distinguish same-named devices', () => assertDuplicateRoomMemberActions(browser));
-    await run('Room icon editor previews, validates, saves and clears custom icons', () => assertCustomRoomIcons(browser));
+    await run('Room icon keyboard previews, saves and clears choices', () => assertCustomRoomIcons(browser));
     await run('Room device picker admits paired devices after their state arrives', () => assertRoomPickerRefreshesLateDevices(browser));
     await run('Profile editor preserves Simple Timer targets and checks deliberate changes', () => assertHeatingProfileBindingsStayExplicit(browser));
     await run('Dashboard save preserves unfinished profile edits', () => assertDashboardSaveKeepsPendingProfile(browser));
@@ -14177,7 +15398,7 @@ try {
         await finish(1);
         await shade.and(page.locator('[data-tone="quiet"][aria-busy="false"]')).waitFor();
         const note = page.locator('.notice[data-role="page-notice"]');
-        await note.filter({ hasText: reduce ? 'נשלחה פקודה אל' : 'Command sent to' }).waitFor();
+        await note.filter({ hasText: reduce ? 'Window shade · עצירה · הבקשה התקבלה' : 'Window shade · Stop · Request accepted' }).waitFor();
 
         // Closing has distinct feedback, and a known stop can settle before a new direction.
         await state('open');
@@ -14212,7 +15433,7 @@ try {
         assert.equal((await marker()).arrow,'none');
         assert.match(await room.locator('[data-badge="availability"]').getAttribute('aria-label'), /Window shade/);
         await finish(4, true);
-        await note.filter({ hasText: reduce ? 'הפעולה לא הושלמה.' : 'Could not complete the action.' }).waitFor();
+        await note.filter({ hasText: reduce ? 'Window shade · פתיחה · הבקשה נכשלה' : 'Window shade · Open · Request failed' }).waitFor();
         await page.evaluate(() => window.bayitTest.setRoomState('light.demo_unavailable', 'on'));
         await room.locator('.quick-button[data-entity="light.demo_unavailable"][data-tone="warm"][data-transition=""]').waitFor();
         assert.deepEqual(await page.evaluate(() => window.bayitTest.calls.map(call => call.service)),
@@ -14228,7 +15449,7 @@ try {
       const mediaErrors = [];
       mediaPage.on('pageerror', error => mediaErrors.push(error.message));
       await mediaPage.goto(base + '?toolbar-panels&room-link');
-      await mediaPage.getByRole('button', { name: 'Appearance', exact: true }).click();
+      await mediaPage.locator('.chrome-button[data-role=screens]').click();
       await mediaPage.getByRole('button', { name: 'Media', exact: true }).click();
       const media = mediaPage.getByRole('dialog');
       await media.getByText('Fixture artist', { exact: true }).waitFor();
@@ -14254,7 +15475,7 @@ try {
         ['volume_up','media_player.demo_tv']]);
       await media.getByRole('button', { name:'Close', exact:true }).click();
       await media.waitFor({ state:'hidden' });
-      await mediaPage.getByRole('button', { name:'Appearance', exact:true }).click();
+      await mediaPage.locator('.chrome-button[data-role=screens]').click();
       await mediaPage.getByRole('button', { name:'Robot vacuum', exact:true }).click();
       await mediaPage.getByRole('button', { name:'Start cleaning', exact:true }).waitFor();
       await mediaPage.getByRole('button', { name:'Close', exact:true }).click();
@@ -14417,15 +15638,15 @@ try {
         const linkUrl = base + '/fixture-home/home?toolbar-panels&room-link&linked-only-panels&locale=' + locale;
         await linkedPage.goto(linkUrl);
         const toolbarExtras = linkedPage.locator('.toolbar .chrome-button:is([data-role=media],[data-role=vacuum])');
-        const settings = linkedPage.locator('.toolbar .chrome-button[data-role=settings]');
+        const screens = linkedPage.locator('.toolbar .chrome-button[data-role=screens]');
         const studioRoom = linkedPage.getByRole('button',{name:'Studio',exact:true});
         const roomDialog = linkedPage.getByRole('dialog',{name:'Studio',exact:true});
         const dialog = linkedPage.locator('dialog.modal[open]:not(.confirm)');
         const expectedMedia = locale === 'he' ? 'מדיה מקושרת' : 'Linked Media';
         const expectedVacuum = locale === 'he' ? 'שואב מקושר' : 'Linked Vacuum';
         assert.equal(await toolbarExtras.count(),0);
-        await settings.tap();
-        assert.equal(await dialog.locator('.settings-screens > button').count(),4);
+        await screens.tap();
+        assert.equal(await dialog.locator('.navigation-screens .navigation-tile').count(),4);
         assert.equal(await dialog.getByRole('button',{name:expectedMedia,exact:true}).count(),0);
         assert.equal(await dialog.getByRole('button',{name:expectedVacuum,exact:true}).count(),0);
         await dialog.locator('[data-role=close]').tap();
@@ -14454,12 +15675,12 @@ try {
           assert.deepEqual(await linkedPage.evaluate(() => window.bayitTest.calls),[]);
         }
         await linkedPage.goto(linkUrl + '&linked-only-fallback');
-        await settings.tap();
+        await screens.tap();
         assert.ok(await linkedPage.evaluate(() => {
           const context = window.bayitTest.config.views[0].cards[0].context;
           return context.media.length > 0 && context.vacuum.length > 0;
         }));
-        const fallbackScreens = await dialog.locator('.settings-screens > button').allTextContents();
+        const fallbackScreens = await dialog.locator('.navigation-screens .navigation-tile').allTextContents();
         assert.ok(fallbackScreens.length > 0);
         assert.ok(fallbackScreens.every(label => !/^(Media|Robot vacuum|מדיה|שואב)$/.test(label.trim())));
         if (locale === 'en') {
@@ -14489,12 +15710,11 @@ try {
       const remotePage = await browser.newPage({ viewport: { width: 320, height: 844 }, hasTouch: true, reducedMotion: 'reduce' });
       const remoteRTL = engine === 'WebKit';
       const remoteURL = base + '?toolbar-panels&media-remote&locale=' + (remoteRTL ? 'he' : 'en');
-      const remoteChooser = remoteRTL ? 'מראה' : 'Appearance';
       const remoteMedia = remoteRTL ? 'מדיה' : 'Media';
       const playPause = remoteRTL ? 'ניגון או השהיה' : 'Play or pause';
       const openRemote = async flags => {
         await remotePage.goto(remoteURL + flags);
-        await remotePage.getByRole('button', { name: remoteChooser, exact: true }).tap();
+        await remotePage.locator('.chrome-button[data-role=screens]').tap();
         await remotePage.getByRole('button', { name: remoteMedia, exact: true }).tap();
         return remotePage.getByRole('dialog', { name: remoteMedia, exact: true }).locator('.media-remote');
       };
@@ -14572,6 +15792,7 @@ try {
       const editorPage = await browser.newPage({ viewport: {width: 390, height: 844} });
       await editorPage.goto(base + '?editor&heater-level');
       await editorPage.getByRole('heading', { name: 'Bayit 9' }).waitFor({ state: 'hidden' });
+      await editorPage.getByText('General', { exact: true }).click();
       const title = editorPage.getByLabel('Dashboard title');
       await title.fill('Demo Home');
       await title.blur();
@@ -14706,13 +15927,18 @@ try {
       assert.deepEqual(await shutdownCalls(), [{type:'call_service',domain:'homeassistant',service:'turn_off',service_data:{},
         target:{entity_id:['light.demo_lamp','light.demo_pendant']}}]);
       assert.equal(await shutdownPage.locator('dialog.modal[open]').count(), 0);
+      const shutdownNotice = shutdownPage.locator('[data-role=page-notice]').filter({ hasText:'Studio' })
+        .filter({ hasText:'Turn off 2 devices' });
+      await shutdownNotice.waitFor();
       await shutdownPage.evaluate(() => window.bayitTest.finishRoomOff(true));
-      await shutdownPage.getByText('Could not complete the action.', { exact:true }).waitFor();
+      await shutdownNotice.filter({ hasText:/failed|could not/i }).waitFor();
       await shutdownPage.evaluate(() => window.bayitTest.setRoomState('light.demo_lamp','unavailable'));
       await shutdownPage.getByRole('img', { name:/Unavailable · Desk lamp/ }).waitFor();
       await roomIcon.press('Enter');
       assert.deepEqual((await shutdownCalls()).at(-1).target, {entity_id:['light.demo_pendant']});
       await shutdownPage.evaluate(() => window.bayitTest.finishRoomOff(false));
+      await shutdownPage.locator('[data-role=page-notice]').filter({ hasText:'Studio' })
+        .filter({ hasText:/Turn off 1 device/ }).filter({ hasText:/sent|accepted/i }).waitFor();
       await shutdownRoomTitle.tap();
       await shutdownPage.getByRole('dialog',{name:'Studio',exact:true}).getByRole('button',{name:'Pendant lamp · Turn on',exact:true}).waitFor();
       assert.equal(await shutdownRoomTitle.getAttribute('aria-description'),'Lights · 1');
@@ -14782,7 +16008,7 @@ try {
       assert.equal(await roomGridPage.evaluate(() => window.bayitTest.calls.length), 2);
       await applyColor.click();
       await roomGridPage.waitForFunction(() => window.bayitTest.calls.length === 3);
-      await pendant.getByText('המצב של Pendant lamp עודכן.', { exact: true }).waitFor();
+      await pendant.getByText(/^Pendant lamp · צבע התאורה .*#[a-f0-9]{6}.* · בוצע$/i).waitFor();
       assert.deepEqual(await roomGridPage.evaluate(() => window.bayitTest.calls), [
         { type: 'call_service', domain: 'light', service: 'turn_on', target: { entity_id: 'light.demo_pendant' },
           service_data: { color_temp_kelvin: 3500 } },
@@ -15007,6 +16233,10 @@ try {
         assert.ok(Math.abs(frame.top - (frame.areaTop + frame.bandBottom - frame.height) / 2) <= 1, JSON.stringify(frame));
         assert.ok(frame.top >= frame.areaTop - 1 && frame.bottom <= frame.bandBottom + 1, JSON.stringify(frame));
       };
+      const assertSettingsPlacement = frame => {
+        assert.equal(frame.centered, false);
+        assert.ok(Math.abs(frame.top - frame.areaTop) <= 1 && frame.bottom <= frame.bandBottom + 1, JSON.stringify(frame));
+      };
       const closePlacement = async () => {
         await placementDialog.locator('[data-role=close]').tap();
         await placementDialog.waitFor({state:'hidden'});
@@ -15021,7 +16251,8 @@ try {
         assert.equal(frame.opener, kind);
         assert.equal(await placementDialog.evaluate(dialog =>
           dialog.getRootNode().activeElement === dialog.querySelector('[data-role=close]')), true);
-        if (['energy','settings'].includes(kind)) assertCenteredPlacement(frame);
+        if (kind === 'energy') assertCenteredPlacement(frame);
+        else if (kind === 'settings') assertSettingsPlacement(frame);
         else {
           assert.equal(frame.centered, false);
           assert.ok(Math.abs(frame.top - (frame.areaTop - 78)) <= 1, JSON.stringify(frame));
@@ -15035,6 +16266,7 @@ try {
       const compactFrame = await readToolbarPlacement();
       assert.deepEqual(compactFrame.sideGap,[16,16]);
       assert.deepEqual(compactFrame.closeSize,[50,50]);
+      assertSettingsPlacement(compactFrame);
       await closePlacement();
       await toolbarPlacementPage.setViewportSize({width:391,height:845});
 
@@ -15059,21 +16291,29 @@ try {
       await closePlacement();
       await toolbarPlacementPage.setViewportSize({width:391,height:845});
 
-      await toolbarButton('settings').tap();
-      const settingsPlacement = await readToolbarPlacement();
-      const settingsCalendar = toolbarPlacementPage.getByRole('button',{name:rtlPlacement ? 'יומן' : 'Calendar',exact:true});
-      await settingsCalendar.tap();
-      await toolbarPlacementPage.waitForURL(url=>url.hash.startsWith('#panel/') && !url.hash.endsWith('/settings'));
+      await toolbarButton('screens').tap();
+      assert.equal(new URL(toolbarPlacementPage.url()).hash, '#panel/bayit9-screens');
+      const screensPlacement = await readToolbarPlacement();
+      const calendarName = rtlPlacement ? 'יומן' : 'Calendar';
+      const screensCalendar = toolbarPlacementPage.locator('.navigation-screens').getByRole('button',{name:calendarName,exact:true});
+      const calendarHash = await toolbarPlacementPage.locator('bayit-dashboard').evaluate(card => {
+        const destination = card.settingsScreens().find(item => item.kind === 'calendar');
+        return '#panel/' + (destination.id || destination.kind);
+      });
+      await screensCalendar.tap();
+      await toolbarPlacementPage.getByRole('dialog', { name:calendarName, exact:true }).waitFor();
+      assert.equal(new URL(toolbarPlacementPage.url()).hash, calendarHash);
       const calendarPlacement = await readToolbarPlacement();
       assertCenteredPlacement(calendarPlacement);
-      assert.equal(calendarPlacement.opener,'settings');
+      assert.equal(calendarPlacement.opener,'screens');
       await toolbarPlacementPage.evaluate(()=>history.back());
-      await settingsCalendar.waitFor();
-      const settingsAfterBack = await readToolbarPlacement();
-      assertCenteredPlacement(settingsAfterBack);
-      assert.ok(Math.abs(settingsAfterBack.top-settingsPlacement.top) <= 1);
+      await screensCalendar.waitFor();
+      assert.equal(new URL(toolbarPlacementPage.url()).hash, '#panel/bayit9-screens');
+      const screensAfterBack = await readToolbarPlacement();
+      assertSettingsPlacement(screensAfterBack);
+      assert.ok(Math.abs(screensAfterBack.top-screensPlacement.top) <= 1);
       await toolbarPlacementPage.evaluate(()=>history.forward());
-      await toolbarPlacementPage.getByRole('dialog',{name:rtlPlacement ? 'יומן' : 'Calendar',exact:true}).waitFor();
+      await toolbarPlacementPage.getByRole('dialog',{name:calendarName,exact:true}).waitFor();
       assertCenteredPlacement(await readToolbarPlacement());
       assert.deepEqual(await toolbarPlacementPage.evaluate(()=>window.bayitTest.calls.filter(call=>call.type==='call_service')),[]);
       await toolbarPlacementPage.close();
@@ -15107,17 +16347,17 @@ try {
       await positionedPopup.locator('[data-role=close]').tap();
       await positionedPopup.waitFor({ state:'hidden' });
       assert.equal(await positionedPopup.getAttribute('data-room-position'), null);
-      const launchSettings = entryPositionPage.locator('.chrome-button[data-role=settings]');
-      await launchSettings.tap();
-      const settingsFrame = await popupFrame();
-      assert.equal(settingsFrame.centered, true);
+      const launchScreens = entryPositionPage.locator('.chrome-button[data-role=screens]');
+      await launchScreens.tap();
+      const screensFrame = await popupFrame();
+      assert.equal(screensFrame.centered, false);
       const entranceLink = entryPositionPage.getByRole('button', { name:'כניסה', exact:true });
       await entranceLink.tap();
       const entranceFrame = await popupFrame();
       assert.equal(entranceFrame.kind, 'toolbar');
       assert.equal(entranceFrame.roomPosition, true);
       assert.equal(entranceFrame.centered, false);
-      assert.equal(entranceFrame.source, 'settings');
+      assert.equal(entranceFrame.source, 'screens');
       assert.deepEqual(entranceFrame.frame, realRoomFrame.frame);
       assert.equal(new URL(entryPositionPage.url()).hash, '#panel/entry');
       await positionedPopup.locator('[data-light-tile] .device-tile').waitFor();
@@ -15125,7 +16365,7 @@ try {
       await entryPositionPage.evaluate(() => history.back());
       await entranceLink.waitFor();
       assert.equal((await popupFrame()).roomPosition, false);
-      assert.equal((await popupFrame()).frame.y, settingsFrame.frame.y);
+      assert.equal((await popupFrame()).frame.y, screensFrame.frame.y);
       await entryPositionPage.getByRole('button', { name:'חלונית רגילה', exact:true }).tap();
       assert.equal((await popupFrame()).centered, true);
       assert.equal(new URL(entryPositionPage.url()).hash, '#panel/regular-device');
@@ -15145,10 +16385,10 @@ try {
       assert.equal(await entryPositionPage.evaluate(() => window.latest.toolbar.find(entry => entry.id === 'entry').popup_position), 'room');
       await entryPositionPage.getByLabel('Show in', { exact:true }).selectOption({ label:'Toolbar' });
       assert.equal(await roomPositionSetting.count(), 0);
-      await entryPositionPage.getByLabel('Show in', { exact:true }).selectOption({ label:'Settings' });
+      await entryPositionPage.getByLabel('Show in', { exact:true }).selectOption('settings');
       assert.equal(await roomPositionSetting.isChecked(), true);
       await entryPositionPage.close();
-      console.log(engine + ': Entrance aligns with room geometry through Settings and direct routes');
+      console.log(engine + ': Entrance aligns with room geometry from Screens and direct links');
     });
 
     await run('Cover controls and room details', async () => {
@@ -15352,7 +16592,8 @@ try {
           name: locale === 'he' ? 'החל · צבע התאורה' : 'Apply · Light color', exact: true,
         });
         await applyColor.tap();
-        await effectsDialog.getByText(locale === 'he' ? 'המצב של Pendant lamp עודכן.' : 'Pendant lamp updated.', { exact: true }).waitFor();
+        await effectsDialog.getByText(locale === 'he' ? /^Pendant lamp · צבע התאורה .*#804020.* · בוצע$/i
+          : /^Pendant lamp · Light color .*#804020.* · Confirmed$/i).waitFor();
         assert.deepEqual(await effectsPage.evaluate(() => window.bayitTest.calls[1]), {
           type: 'call_service', domain: 'light', service: 'turn_on', target: { entity_id: 'light.demo_pendant' },
           service_data: { rgb_color: [128, 64, 32] },
@@ -15914,7 +17155,8 @@ try {
       }]);
       await nextPage.evaluate(() => window.bayitTest.finishPreselect());
       await nextPanel.locator('[data-role="modal-notice"]').filter({
-        hasText: rightToLeft ? 'העוצמה להפעלה הבאה נשמרה' : 'Next-start level saved',
+        hasText: rightToLeft ? /Fixture step heater · עוצמה להפעלה הבאה .*7.* · בוצע/
+          : /Fixture step heater · Level for next start .*7.* · Confirmed/,
       }).waitFor();
       assert.equal(await nextStep(7).getAttribute('aria-pressed'), 'true');
       await nextPage.evaluate(() => window.bayitTest.setHeaterPower('on'));
@@ -16012,13 +17254,14 @@ try {
         ] })
         : panelsPage.emulateMedia({ contrast });
       await setGlassMedia();
-      await panelsPage.goto(base + '?toolbar-panels');
+      await panelsPage.goto(base + '?toolbar-panels&room-native-graph-icon');
       const roomGraph = panelsPage.locator('[data-native-type=sensor][data-graph-hours="24"]');
       assert.equal(await roomGraph.count(), 0);
       await panelsPage.getByRole('button', {name:'Studio',exact:true}).click();
       const graphRoom = panelsPage.getByRole('dialog',{name:'Studio',exact:true});
       await graphRoom.getByText('Studio temperature',{exact:true}).waitFor();
       await roomGraph.waitFor();
+      assert.equal(await roomGraph.getAttribute('data-configured-icon'), 'mdi:thermometer-lines');
       assert.equal(await roomGraph.getAttribute('data-during-opening'), 'false', 'The optional graph cannot preempt opening motion');
       const readPopupMaterial = panel => panel.evaluate(dialog => {
         const reduced = matchMedia('(prefers-reduced-transparency: reduce), (prefers-contrast: more)').matches;
@@ -16081,13 +17324,17 @@ try {
       assert.equal(await panelsPage.locator('.shell').getAttribute('data-background'), 'bronze');
       await wallpaper.locator('summary').click();
       await wallpaper.getByRole('button', { name:'Materials', exact:true }).waitFor({ state:'hidden' });
+      const appearance = panelsPage.getByRole('dialog', { name:'Appearance', exact:true });
+      await appearance.getByRole('button', { name:'Close', exact:true }).click();
+      await appearance.waitFor({ state:'hidden' });
+      await panelsPage.locator('.chrome-button[data-role=screens]').click();
       await panelsPage.getByRole('dialog').getByRole('button',{name:'Media',exact:true}).click();
       panels = panelsPage.getByRole('dialog',{name:'Media',exact:true});
       await panels.getByRole('button',{name:'Pause playback',exact:true}).waitFor();
       assert.equal(await panels.getByRole('slider',{name:'Volume',exact:true}).inputValue(),'24');
       await panelsPage.keyboard.press('Escape');
       await panels.waitFor({state:'hidden'});
-      await panelsPage.getByRole('button',{name:'Appearance',exact:true}).click();
+      await panelsPage.locator('.chrome-button[data-role=screens]').click();
       await panelsPage.getByRole('dialog').getByRole('button',{name:'Robot vacuum',exact:true}).click();
       panels = panelsPage.getByRole('dialog',{name:'Robot vacuum',exact:true});
       await panels.getByRole('button',{name:'Start cleaning',exact:true}).waitFor();
@@ -16097,7 +17344,7 @@ try {
       assert.equal(await panelsPage.evaluate(() => window.bayitTest.calls.length),0);
       await panelsPage.keyboard.press('Escape');
       await panels.waitFor({state:'hidden'});
-      await panelsPage.getByRole('button',{name:'Appearance',exact:true}).click();
+      await panelsPage.locator('.chrome-button[data-role=screens]').click();
       await panelsPage.getByRole('dialog').getByRole('button',{name:'Sensors',exact:true}).click();
       const sensors = panelsPage.getByRole('dialog',{name:'Sensors',exact:true});
       const progressGraph = sensors.locator('[data-native-type="sensor"][data-graph-hours="168"]');
@@ -16133,7 +17380,7 @@ try {
       assert.equal(await panels.getByRole('button',{name:'Back to room',exact:true}).count(),0);
       await panelsPage.keyboard.press('Escape');
       await panels.waitFor({state:'hidden'});
-      await panelsPage.getByRole('button',{name:'Appearance',exact:true}).click();
+      await panelsPage.locator('.chrome-button[data-role=screens]').click();
       await panelsPage.getByRole('dialog').getByRole('button',{name:'Calendar',exact:true}).click();
       await panelsPage.getByRole('dialog',{name:'Calendar',exact:true}).getByText('2 calendars',{exact:true}).waitFor();
       await panelsPage.close();
@@ -16323,7 +17570,7 @@ try {
       const stopScript = scriptPanel.getByRole('button', { name: 'Arrival scene · Stop script', exact: true });
       const scriptPrompt = scriptPage.getByRole('dialog', { name: 'Confirm action', exact: true });
       const acceptScript = scriptPrompt.getByRole('button', { name: 'Confirm', exact: true });
-      const staleScript = scriptPanel.getByText('The script state changed. Review it and try again.', { exact: true });
+      const staleScript = scriptPanel.getByText(/^Arrival scene · (Start|Stop) script · The script state changed$/);
       const scriptCalls = () => scriptPage.evaluate(() => window.bayitTest.calls.filter(call => call.domain === 'script'));
 
       await startScript.tap();
@@ -16403,7 +17650,7 @@ try {
         await entryStatusPage.goto(entryStatusUrl);
         const entryStatus = entryStatusPage.getByRole('dialog', { name:panelName, exact:true });
         const openStatusEntry = async () => {
-          await entryStatusPage.getByRole('button', { name:'Appearance', exact:true }).tap();
+          await entryStatusPage.locator('.chrome-button[data-role=screens]').tap();
           await entryStatusPage.getByRole('button', { name:panelName, exact:true }).tap();
           await entryStatus.waitFor();
         };
@@ -16474,12 +17721,12 @@ try {
       }
       const rtlEntryStatusPage = await browser.newPage({ viewport: { width: 391, height: 845 }, hasTouch: true, reducedMotion: 'reduce' });
       await rtlEntryStatusPage.goto(base + '/fixture-home/home?toolbar-panels&compact-entrance-status&entrance-light-tiles&locale=he');
-      const rtlEntrySettings = rtlEntryStatusPage.locator('.toolbar-actions button[data-role=settings]');
+      const rtlEntryScreens = rtlEntryStatusPage.locator('.toolbar-actions button[data-role=screens]');
       for (const [name, items] of [
         ['Entrance', '.toolbar-section-items:has(> [data-light-tile])'],
         ['Front entrance', '.toolbar-section[data-layout=compact] > .toolbar-section-items'],
       ]) {
-        await rtlEntrySettings.tap();
+        await rtlEntryScreens.tap();
         await rtlEntryStatusPage.getByRole('button', { name, exact:true }).tap();
         const dialog = rtlEntryStatusPage.getByRole('dialog', { name, exact:true });
         const sizes = await dialog.locator(items).first().evaluate(list => [...list.children].slice(0, 2).map(tile => ({
@@ -16501,7 +17748,7 @@ try {
       await entrancePage.goto(entranceUrl);
       const entrance = entrancePage.getByRole('dialog', { name: 'Entrance', exact: true });
       const openEntrance = async () => {
-        await entrancePage.getByRole('button', { name: 'Appearance', exact: true }).tap();
+        await entrancePage.locator('.chrome-button[data-role=screens]').tap();
         await entrancePage.getByRole('button', { name: 'Entrance', exact: true }).tap();
         await entrance.waitFor();
       };
@@ -16629,7 +17876,7 @@ try {
         assert.equal(new URL(securityPage.url()).hash, '#panel/fixture-security');
         await securityDialog.getByRole('button', { name: 'Close', exact: true }).first().tap();
         await securityDialog.waitFor({ state: 'hidden' });
-        await securityPage.getByRole('button', { name: 'Appearance', exact: true }).tap();
+        await securityPage.locator('.chrome-button[data-role=screens]').tap();
         await securityPage.getByRole('button', { name: 'Other controls', exact: true }).tap();
         const unmodifiedPanel = securityPage.getByRole('dialog', { name: 'Other controls', exact: true });
         await unmodifiedPanel.locator('input[data-action="set_position"]').waitFor();
@@ -16712,6 +17959,8 @@ try {
         }]);
         await groupOffPage.evaluate(() => window.bayitTest.finishRoomOff(false));
         await groupOff.waitFor({state:'hidden'});
+        const feedback = rightToLeft ? 'כיבוי 2 מכשירים · הבקשה התקבלה' : 'Turn off 2 devices · Request accepted';
+        await offOverview.locator('[data-role=modal-notice]').filter({ hasText:caption + ' · ' + feedback }).waitFor();
         if (selected) {
           await section.getByText('read_only',{exact:true}).waitFor();
           await section.getByText('protected',{exact:true}).waitFor();
@@ -17049,7 +18298,7 @@ try {
       const setup = setupPage.getByRole('dialog', { name: 'Customize home', exact: true });
       const setupEditor = setup.locator('.setup-editor');
       await setupEditor.getByText('Device visibility', { exact: true }).waitFor();
-      assert.equal(await setupEditor.locator('option').count(), 3, 'Closed setup sections only mount their summaries');
+      assert.equal(await setupEditor.locator('option').count(), 0, 'Closed setup sections only mount their summaries');
       const visibility = setupEditor.getByText('Device visibility', { exact: true });
       const hideDevices = setupEditor.getByLabel('Hide devices', { exact: true });
       await visibility.click();
@@ -17444,8 +18693,18 @@ try {
       const showDevice = displaySetup.getByLabel('Show device in room panel', { exact: true });
       await displayDevice.selectOption('light.demo_lamp');
       assert.equal(await showDevice.isChecked(), false);
-      await showDevice.check();
-      assert.equal(await showDevice.evaluate(control => control.getRootNode().activeElement === control), true);
+      await displaySetup.getByText('Room contents', { exact:true }).tap();
+      const contents = displaySetup.locator('[data-room-contents=studio]');
+      const deviceVisibility = contents.getByLabel('Device visibility', { exact:true });
+      const hiddenLamp = contents.getByRole('button', { name:'Show device · Desk lamp', exact:true });
+      await deviceVisibility.selectOption('visible');
+      assert.equal(await contents.getByText('Desk lamp', { exact:true }).count(), 0);
+      await deviceVisibility.selectOption('hidden');
+      await hiddenLamp.waitFor();
+      await hiddenLamp.tap();
+      await hiddenLamp.waitFor({ state:'hidden' });
+      assert.equal(await deviceVisibility.evaluate(control => control.getRootNode().activeElement === control), true);
+      assert.equal(await showDevice.isChecked(), true);
       await saveRoomConfig(displaySetup);
       await studioButton.tap();
       await studioPanel.getByRole('heading', { name: 'Table lamps' }).waitFor();
@@ -17509,7 +18768,7 @@ try {
       await inlineCard.locator('input[data-action="set_brightness"]:not(:disabled)').waitFor();
       await inlinePage.evaluate(() => window.bayitTest.rejectNextInlineLight());
       await brighter.press('ArrowRight');
-      await inlineRoom.getByText('Could not complete the action.', { exact: true }).waitFor();
+      await inlineRoom.getByText(/^Desk lamp · Brightness .*%.* · Request failed$/).waitFor();
       await inlineCard.locator('input[data-action="set_brightness"]:not(:disabled)').waitFor();
       assert.equal(await brighter.inputValue(), '41', 'A rejected change returns to the reported brightness');
       const roomPower = inlineCard.getByRole('button', { name: 'Desk lamp · Turn off', exact: true });
@@ -17722,6 +18981,7 @@ try {
     });
 
     await run('Legacy strategy options survive visual setup and Home Assistant reload', () => assertLegacyOptionsRoundTrip(browser));
+    await run('Direct editing from toolbar popups', () => assertToolbarPopupEditing(browser));
     await run('Automatic toolbar links survive visual customization', () => assertAutomaticToolbarRoutesSurviveCustomization(browser));
     await run('Extra screen contents survive reversible mode changes', () => assertToolbarPanelContentsDrafts(browser));
     await run('Assign new Media and Vacuum screens before the first dashboard save', () => assertNewRoomPanelLinksAvailableBeforeSave(browser));

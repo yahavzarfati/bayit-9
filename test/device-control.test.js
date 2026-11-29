@@ -587,6 +587,35 @@ test("fan power, speed and preset are derived from advertised features", () => {
   assert.throws(() => planDeviceAction(c, states, "set_preset_mode", "invalid"), code("invalid_value"));
 });
 
+test("fan speed uses advertised steps and requires the actual running speed", async () => {
+  const fan = config("fan.room_circulator");
+  const reported = (state, percentage, percentage_step) =>
+    entity(state, { supported_features:49, percentage, percentage_step });
+  for (const [step, choices] of [
+    [100 / 3, [0, 33, 66, 100]], [25, [0, 25, 50, 75, 100]], [100, [0, 100]],
+  ]) {
+    const states = { [fan.entity]: reported("off", choices[1], step) };
+    assert.deepEqual(getDeviceModel(fan, states).actions.set_percentage.percentages, choices);
+    for (const percentage of choices) {
+      assert.deepEqual(planDeviceAction(fan, states, "set_percentage", percentage).data, { percentage });
+    }
+    assert.throws(() => planDeviceAction(fan, states, "set_percentage", 17), code("invalid_value"));
+  }
+  for (const step of [undefined, 0, 1, "20", Infinity, 101]) {
+    const states = { [fan.entity]: reported("on", 25, step) };
+    assert.equal(getDeviceModel(fan, states).actions.set_percentage.percentages, undefined);
+    assert.deepEqual(planDeviceAction(fan, states, "set_percentage", 17).data, { percentage: 17 });
+  }
+  let polls = 0;
+  const states = { [fan.entity]: reported("off", 66, 100 / 3) };
+  const h = harness(states, { onSleep() {
+    polls++;
+    states[fan.entity] = reported(polls === 2 ? "on" : "off", 66, 100 / 3);
+  } });
+  assert.equal((await h.controller.execute(fan, "set_percentage", 66)).status, "confirmed");
+  assert.equal(polls, 2, "the previous speed retained while off cannot confirm a new running speed");
+});
+
 test("climate respects advertised HVAC modes, temperature grid, and target range", () => {
   const c = config("climate.upper_floor");
   const states = {
@@ -1082,6 +1111,30 @@ function harness(states, setup = {}) {
   return { controller, calls, setHass: next => { hass = next; } };
 }
 
+test("native climate and water heater power wait for a reported operating mode", async () => {
+  const devices = [
+    { id: "climate.heat_pump", mode: "heat", attributes: { supported_features: 384, hvac_modes: ["off", "heat"] } },
+    { id: "water_heater.tank", mode: "eco", attributes: { supported_features: 10, operation_list: ["off", "eco"] } },
+    { id: "water_heater.custom", mode: "boost", attributes: { supported_features: 8 } },
+  ];
+  for (const { id, mode, attributes } of devices) {
+    const c = config(id);
+    const stalled = harness({ [id]: entity("off", attributes) });
+    assert.equal((await stalled.controller.execute(c, "turn_on")).reason, "state_timeout", id);
+
+    let polls = 0;
+    const responsive = harness({ [id]: entity("off", attributes) }, {
+      onSleep(_, hass) {
+        hass.states[id] = entity(++polls === 1 ? "unavailable" : mode, attributes);
+      },
+    });
+    assert.equal((await responsive.controller.execute(c, "turn_on")).status, "confirmed", id);
+    assert.equal(polls, 2, id);
+    assert.deepEqual(responsive.calls, [{ type: "call_service", domain: id.split(".")[0], service: "turn_on",
+      service_data: {}, target: { entity_id: id } }]);
+  }
+});
+
 test("cover completion requires both the reported endpoint and terminal state when position is known", async () => {
   const c = config("cover.shade");
   for (const [action, initialState, intermediateState, stableState, endpoint] of [
@@ -1105,6 +1158,31 @@ test("cover completion requires both the reported endpoint and terminal state wh
       });
       assert.equal((await lost.controller.execute(c, action)).reason, "state_timeout");
     }
+  }
+});
+
+test("an exact cover position is only confirmed after the cover stops moving", async () => {
+  const c = config("cover.shade");
+  for (const [initial, moving, settled, target] of [
+    [0, "opening", "open", 35], [70, "closing", "open", 25], [40, "closing", "closed", 0],
+  ]) {
+    const reported = (state, current_position) => entity(state, { supported_features:15, current_position });
+    const states = { [c.entity]:reported(initial ? "open" : "closed", initial) };
+    const observations = [reported(moving, target), reported(settled, target + 1), reported(settled, target)];
+    let polls = 0;
+    const h = harness(states, {
+      onSleep() { states[c.entity] = observations[polls++]; },
+    });
+    assert.equal((await h.controller.execute(c, "set_position", target)).status, "confirmed");
+    assert.equal(polls, observations.length);
+    assert.deepEqual(h.calls, [{
+      type:"call_service", domain:"cover", service:"set_cover_position", service_data:{ position:target },
+      target:{ entity_id:c.entity },
+    }]);
+
+    const stillMoving = { [c.entity]:reported(moving, target) };
+    const pending = harness(stillMoving);
+    assert.equal((await pending.controller.execute(c, "set_position", target)).reason, "state_timeout");
   }
 });
 

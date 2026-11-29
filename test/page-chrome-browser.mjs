@@ -8,7 +8,7 @@ import { runBrowserEngines } from './browser-engines.mjs';
 const moduleSource = await readFile(new URL('../src/page-chrome.js', import.meta.url));
 const stylesSource = await readFile(new URL('../src/bayit-dashboard-style.js', import.meta.url));
 const toolbarPressSource = await readFile(new URL('../src/popup-toolbar-press.js', import.meta.url));
-const fixture = `<!doctype html><meta charset="utf-8">
+const fixture = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
 #ha-launch-screen { position:fixed; inset:0; z-index:100; opacity:1; background:#111; transition:opacity 250ms ease-out; }
 #ha-launch-screen.removing { opacity:0; }
@@ -125,6 +125,62 @@ const server = http.createServer((request, response) => {
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');
+
+async function assertFullscreenScrollBoundary(browser, base) {
+  const page = await browser.newPage({ viewport: { width:390, height:844 }, isMobile:true, hasTouch:true });
+  try {
+    await page.goto(base + '/bayit-9/home');
+    await page.waitForFunction(() => window.test);
+    const initial = await page.evaluate(() => {
+      const html = document.documentElement;
+      html.style.backgroundColor = 'rgb(250, 250, 250)';
+      const layout = test.mountWallpaperSafeArea();
+      test.chrome.setWallpaper('linear-gradient(#355b4c,#0b211e)');
+      const shell = test.card.shadowRoot.querySelector('.shell');
+      const scroller = shell.appendChild(document.createElement('div'));
+      scroller.className = 'room-scroll';
+      const content = scroller.appendChild(document.createElement('div'));
+      content.style.height = '150px';
+      function measure(height) {
+        content.style.height = height + 'px';
+        scroller.scrollTop = 10000;
+        window.scrollTo(0, 10000);
+        const rootStyle = getComputedStyle(html);
+        return { roomRange: scroller.scrollHeight - scroller.clientHeight, roomScroll: scroller.scrollTop,
+          roomOverscroll: getComputedStyle(scroller).getPropertyValue('overscroll-behavior-y'), pageScroll: window.scrollY,
+          pageOverflow: rootStyle.overflowY, pageOverscroll: rootStyle.getPropertyValue('overscroll-behavior-y'),
+          background: rootStyle.backgroundImage };
+      }
+      test.scrollBoundary = { layout, measure };
+      return measure(150);
+    });
+    const supportsOverscroll = await page.evaluate(() => CSS.supports('overscroll-behavior-y', 'none'));
+    const activeOverscroll = supportsOverscroll ? 'none' : '';
+    assert.deepEqual(initial, { roomRange:0, roomScroll:0, roomOverscroll:activeOverscroll,
+      pageScroll:0, pageOverflow:'hidden', pageOverscroll:activeOverscroll,
+      background:'linear-gradient(rgb(53, 91, 76), rgb(11, 33, 30))' });
+    const longList = await page.evaluate(() => test.scrollBoundary.measure(1500));
+    assert.ok(longList.roomRange > 600);
+    assert.equal(longList.roomScroll, longList.roomRange);
+    assert.equal(longList.pageScroll, 0);
+    const releaseState = await page.evaluate(() => {
+      test.scrollBoundary.layout({ inset:54, edit:true });
+      const root = document.documentElement;
+      const css = getComputedStyle(root);
+      return [css.overflowY, css.getPropertyValue('overscroll-behavior-y'), css.backgroundColor,
+        root.style.getPropertyValue('--bayit-page-wallpaper')];
+    });
+    assert.deepEqual(releaseState, ['visible', supportsOverscroll ? 'auto' : '', 'rgb(250, 250, 250)', '']);
+    const restored = await page.evaluate(() => {
+      test.scrollBoundary.layout({ inset:54 });
+      test.chrome.setWallpaper('#141414');
+      return getComputedStyle(document.documentElement).backgroundColor;
+    });
+    assert.equal(restored, 'rgb(20, 20, 20)');
+  } finally {
+    await page.close();
+  }
+}
 
 async function assertWallpaperPaintsTopSafeArea(browser, base) {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -316,6 +372,8 @@ try {
     try {
       await assertWallpaperPaintsTopSafeArea(browser, 'http://127.0.0.1:' + server.address().port);
       console.log(engine + ': wallpaper reaches the top while the toolbar clears the safe area');
+      await assertFullscreenScrollBoundary(browser, 'http://127.0.0.1:' + server.address().port);
+      console.log(engine + ': only overflowing rooms scroll, with the selected wallpaper on the fullscreen viewport');
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
       const errors = [];
       page.on('pageerror', error => errors.push(error));

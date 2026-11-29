@@ -85,7 +85,7 @@ await runBrowserEngines([[chromium], [webkit]], async engine => {
     assert.equal(await lamp.locator('option[value="light.den_hidden"]').count(), 0);
     assert.equal(await lamp.locator('option[value="light.study"]').count(), 0);
     await lamp.selectOption('light.den_two');
-    const apply = editor.getByRole('button', { name: 'Apply room layout' });
+    const apply = editor.getByRole('button', { name: /^(Create|Replace) groups$/ });
     assert.equal(await apply.isDisabled(), true);
     assert.equal(await page.evaluate(() => window.events.length), 0);
     await editor.getByRole('checkbox', { name: 'Replace this room’s current groups' }).check();
@@ -105,7 +105,7 @@ await runBrowserEngines([[chromium], [webkit]], async engine => {
     await editor.getByRole('heading', { name: 'Room layouts' }).waitFor();
     assert.equal(await editor.getByLabel('Room to arrange', { exact: true }).count(), 0);
     await editor.getByLabel('Layout template', { exact: true }).selectOption('daily');
-    assert.equal(await editor.getByRole('button', { name: 'Apply room layout' }).isDisabled(), true);
+    assert.equal(await editor.getByRole('button', { name: 'Replace groups' }).isDisabled(), true);
 
     await page.evaluate(() => window.editor.openRooms({ focus: 'templates' }));
     const destination = editor.getByLabel('Room to arrange', { exact: true });

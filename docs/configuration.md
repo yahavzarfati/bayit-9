@@ -1,6 +1,6 @@
 # Dashboard configuration
 
-If you are a Home Assistant administrator, open the Bayit 9 gear and choose **Edit dashboard** on a storage-managed dashboard. Use **Manage rooms** to reorder rooms and change their visibility, and **Manage devices** on each room card to arrange its devices. These controls preserve automatic discovery and keep hidden items available to restore. You can also select an explicit room list through **Dashboard settings → Rooms**. Switching to **Automatic** keeps your last explicit room list so you can return to it later. **Save dashboard** applies changes across devices.
+On a storage-managed dashboard, an administrator can open **Screens → Edit dashboard** or select the pencil in a room panel. Use the visible handles to drag rooms, shortcuts and grouped device tiles. With a keyboard, focus a handle and use the arrow keys. Use **Room display and shortcuts** to hide or restore devices in the room. Use the nearby plus button to add a device that is outside the room. The Home card has its own ordered set of shortcuts. Edits update the dashboard immediately. **Done** finishes editing and saves your changes. Use **Manage rooms** to change room visibility or **Dashboard settings → Rooms** to manage hidden devices and the explicit room list.
 
 | Option | Effect |
 | --- | --- |
@@ -35,16 +35,16 @@ If you are a Home Assistant administrator, open the Bayit 9 gear and choose **Ed
 | `shape` | `soft`, `circle` or `square`. |
 | `layout` | `classic` or `header`. |
 | `preference_key` | Optional explicit browser preference group. By default, the Home view and its alternate URLs share one group per dashboard. |
-| `toolbar` | Optional ordered entries with `kind`, `label`, `icon`, `entities` or `sections`. Set `placement: settings` to put a screen inside Settings. Link entries use a local Home Assistant `path`. Security entries can opt in to an Oref alert map. |
+| `toolbar` | Optional ordered entries with `kind`, `label`, `icon`, `entities` or `sections`. Set `placement: settings` to put a screen in the **Screens** switcher. Link entries use a local Home Assistant `path`. Security entries can opt in to an Oref alert map. |
 | `profiles` | Climate, boiler and heater controls mapped to local entities. See [heating and timer profiles](heating.md). |
 
 In the Home Assistant iPhone app with edge-to-edge display, Bayit 9 extends the wallpaper under the system status bar and keeps the toolbar within the safe area. Home Assistant Core 2026.8 and later use edge-to-edge by default in compatible app versions. If the wallpaper ends below a separate strip, check **Always draw web view below status bar** under **Companion app → Debugging**. [Companion app edge-to-edge behavior](https://github.com/home-assistant/iOS/pull/5142)
 
 The Settings appearance controls preview changes in the current browser. On a storage dashboard, an administrator can save a built-in or shared wallpaper, button shape, and room layout as household defaults. Select **Use household defaults** on a device to reset its local override. Photos added through **My photo** stay in the browser that uploaded them.
 
-On a storage dashboard, enable **Save admin appearance choices for the household immediately** in **Customize home → Appearance** to save an administrator's wallpaper, button shape and room-title choices when selected. Home Assistant updates open dashboards for devices using household defaults. Personal photo uploads and other users' local choices keep their existing behavior. In YAML set `appearance_sync: true` on the strategy.
+On a storage dashboard, enable **Save admin appearance choices for the household immediately** in **Customize home → Shared appearance settings** to save an administrator's wallpaper, button shape and room-title choices when selected. Home Assistant updates open dashboards for devices using household defaults. Personal photo uploads and other users' local choices keep their existing behavior. In YAML set `appearance_sync: true` on the strategy.
 
-To let members with access to a Home Assistant helper share appearance choices, open **Customize home → Appearance → Household appearance helpers**. Pick **Wallpaper**, **Button shape**, or **Room titles**, choose its input select helper, and match its reported options to dashboard choices. Use a separate helper for each setting and assign each choice once. The helper supplies the shared value for the mapped choices. Choices left on **Use locally** stay in the current browser. Shared photos can be mapped like built-in wallpapers.
+To let members with access to a Home Assistant helper share appearance choices, open **Customize home → Shared appearance settings → Household appearance helpers**. Pick **Wallpaper**, **Button shape**, or **Room titles**, choose its input select helper, and match its reported options to dashboard choices. Use a separate helper for each setting and assign each choice once. The helper supplies the shared value for the mapped choices. Choices left on **Use locally** stay in the current browser. Shared photos can be mapped like built-in wallpapers.
 
 Each mapping is optional. In YAML, use the exact Home Assistant option text as the value:
 
@@ -67,7 +67,7 @@ appearance_helpers:
       header: Above the controls
 ```
 
-In **Customize home → Appearance → Shared photos**, add named pictures already served by Home Assistant under `/local/`. Supported formats are JPG, PNG, WebP and AVIF, up to 20 MB per image. An optional smaller preview loads in the gallery before the full-size image. Save the dashboard to make these choices available to its users. In YAML, the same entry can use `{ id: patio_photo, name: Patio, path: /local/wallpapers/patio.webp, preview: /local/wallpapers/patio-small.webp }` under `shared_wallpapers`.
+In **Customize home → Shared appearance settings → Shared photos**, add named pictures already served by Home Assistant under `/local/`. Supported formats are JPG, PNG, WebP and AVIF, up to 20 MB per image. An optional smaller preview loads in the gallery before the full-size image. Save the dashboard to make these choices available to its users. In YAML, the same entry can use `{ id: patio_photo, name: Patio, path: /local/wallpapers/patio.webp, preview: /local/wallpapers/patio-small.webp }` under `shared_wallpapers`.
 
 Entity-level room assignment takes precedence over device-level assignment. Home Assistant's disabled and hidden entities remain excluded. Diagnostic and configuration entities are omitted from automatic discovery. A room override with `entities` uses exactly the listed visible entities, in order. An empty list keeps the room with no devices. Omit `entities` to use automatic discovery. `entity_icons` is a mapping from entity ID to icon for that room. Assigning a device explicitly moves it out of automatically discovered rooms on this dashboard. You can include it in multiple rooms by listing it explicitly in each one. These choices leave Home Assistant area assignments as they are.
 
@@ -85,7 +85,7 @@ Enable **Show tile status only when pending or unavailable** in an authored devi
 
 In **Rooms → Device display**, a temperature sensor can use **Compact temperature graph** and a custom line color. The tile shows the reported temperature and the last 24 hours. Select it to open the sensor's Home Assistant details. In YAML, map each sensor to a six-digit hex color under `room_temperature_graph_colors` in its room override.
 
-In **Customize home → Appearance**, **Align dashboard to the left on wide screens** places the toolbar and room grid together on the left on tablets and desktop. In YAML, set `wide_alignment: left`.
+In **Customize home → Shared appearance settings**, **Align dashboard to the left on wide screens** places the toolbar and room grid together on the left on tablets and desktop. In YAML, set `wide_alignment: left`.
 
 In **Rooms**, use **Room name line break in classic layout** to choose where a multiword room name breaks on its Home card. In YAML, set `classic_title_break: 1` in that room's `room_overrides` to break after the first word. The top-title layout and the room panel use the full room name.
 
@@ -204,7 +204,7 @@ For a grouped light, enable **Allow personal favorites on this device** under **
 
 In a **Presence** or **Overview** people section, enable **Show compact presence cards** to keep the configured card order across interface languages. Each card shows the reported location in text and a badge for home, away, another zone, or unavailable. Tap a card to open Home Assistant details. In YAML set `layout: compact` on the `people` section.
 
-Toolbar sections accept ordered entities and can render action tiles, locks, covers, person tiles, solar readings, forecasts, and history graphs. Choose those presentations in **Toolbar and extra screens**. A status or graph tile is read-only, and confirmations can be set for explicit actions. Overview sections can show active devices only. Media, vacuum, calendar and other configured screens can live inside Settings.
+Toolbar sections accept ordered entities and can render action tiles, locks, covers, person tiles, solar readings, forecasts, and history graphs. Choose those presentations in **Toolbar and extra screens**. A status or graph tile is read-only, and confirmations can be set for explicit actions. Overview sections can show active devices only. Media, vacuum, calendar and other configured screens can appear in the **Screens** switcher.
 
 While **Customize home** is open, you can switch a toolbar screen’s **Panel contents** between **Automatic**, **Selected devices**, and **Sections** and return to your authored list or groups. **Save dashboard** applies the mode currently selected for that screen.
 

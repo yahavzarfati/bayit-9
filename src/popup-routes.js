@@ -10,6 +10,7 @@ const roomReturnTimeout = 350;
 const roomHandoffs = new WeakMap();
 const roomHandoffTimeout = 1000;
 let roomEntryId = 0;
+let finderEntryId = 0;
 
 export function isPopupFragment(fragment) {
   return typeof fragment === 'string' && fragmentPattern.exec(fragment)?.[0] === fragment;
@@ -98,6 +99,8 @@ export function createPopupHistory({ view, resolve, onChange, pathname = view.lo
   let linkedEntry;
   let canReturn;
   let returning;
+  let finderEntry;
+  let returningToFinder;
   const withinView = () => view.location.pathname === pathname;
   const isCurrent = link => view.location.href === link.href && view.history.state?.bayit9RoomEntry === link.id &&
     view.history.state?.dialog !== MORE_INFO_DIALOG;
@@ -132,10 +135,20 @@ export function createPopupHistory({ view, resolve, onChange, pathname = view.lo
     returning = undefined;
   }
 
+  function cancelFinderReturn() {
+    if (returningToFinder) view.clearTimeout(returningToFinder);
+    returningToFinder = undefined;
+  }
+
+  const isFinderEntry = originHref => finderEntry && finderEntry.origin === originHref &&
+    finderEntry.href === view.location.href && view.history.state?.bayit9FinderEntry === finderEntry.id &&
+    view.history.state?.dialog !== MORE_INFO_DIALOG;
+
   function sync(reason = 'location', source) {
     if (!listening) return;
     const { pathname, hash } = view.location;
     const href = view.location.href;
+    if (returningToFinder && !isFinderEntry(finderEntry?.origin)) cancelFinderReturn();
     const inScope = withinView();
     const route = inScope ? resolve(hash) : null;
     const previousLink = linkedEntry;
@@ -191,9 +204,11 @@ export function createPopupHistory({ view, resolve, onChange, pathname = view.lo
       canReturn = false;
       roomEntries.clear();
       cancelReturn();
+      finderEntry = undefined;
+      cancelFinderReturn();
       for (const event of navigationEvents) view.removeEventListener(event, onLocation);
     },
-    open(route, { replace = false, source, fromRoom, fromEntity } = {}) {
+    open(route, { replace = false, source, fromRoom, fromEntity, finderOrigin } = {}) {
       const hash = popupRouteFragment(route);
       if (!listening || !withinView() || !hash || hash === view.location.hash ||
           popupRouteFragment(resolve(hash)) !== hash) return false;
@@ -207,7 +222,12 @@ export function createPopupHistory({ view, resolve, onChange, pathname = view.lo
         linkedEntry = { id: ++roomEntryId, hash, href, previous, room:fromRoom, entity:fromEntity ?? route.entity };
         roomEntries.set(linkedEntry.id, linkedEntry);
       }
-      write(hash, replace, 'open', source, linkedEntry ? { bayit9RoomEntry: linkedEntry.id } : null);
+      let state = linkedEntry ? { bayit9RoomEntry: linkedEntry.id } : null;
+      if (!replace && finderOrigin === view.location.href) {
+        finderEntry = { id: ++finderEntryId, origin: finderOrigin, href: new URL(hash, finderOrigin).href };
+        state = { ...state, bayit9FinderEntry: finderEntry.id };
+      }
+      write(hash, replace, 'open', source, state);
       return true;
     },
     backToRoom(room, { source, fallback }) {
@@ -225,6 +245,34 @@ export function createPopupHistory({ view, resolve, onChange, pathname = view.lo
         cancelReturn();
         return false;
       }
+      return true;
+    },
+    backToFinder(originHref, fallback) {
+      if (!listening || !withinView() || !isFinderEntry(originHref)) return false;
+      if (returningToFinder) return true;
+      returningToFinder = view.setTimeout(() => {
+        cancelFinderReturn();
+        if (isFinderEntry(originHref)) fallback();
+      }, roomReturnTimeout);
+      try { view.history.back(); }
+      catch {
+        cancelFinderReturn();
+        return false;
+      }
+      return true;
+    },
+    restoreFinderLocation(expectedHash, originHref) {
+      if (!listening || !withinView() || expectedHash !== view.location.hash) return false;
+      const origin = new URL(originHref);
+      const current = view.location;
+      if (origin.origin !== current.origin || origin.pathname !== current.pathname ||
+          origin.search !== current.search || (origin.hash && !resolve(origin.hash))) return false;
+      if (linkedEntry) roomEntries.delete(linkedEntry.id);
+      linkedEntry = undefined;
+      cancelReturn();
+      finderEntry = undefined;
+      cancelFinderReturn();
+      write(origin.hash, true, 'close');
       return true;
     },
     close(expectedHash = view.location.hash, targetHash) {

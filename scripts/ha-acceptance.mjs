@@ -1,15 +1,19 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright-core';
 import { connect, fixtureOrigin, onboard, poll, RESOURCE_URL, seedLovelace } from './ha-acceptance-provision.mjs';
 import { installPublishedRelease } from './ha-hacs-acceptance-provision.mjs';
 import { installMarketplaceRelease } from './ha-marketplace-acceptance-provision.mjs';
+import { assertReleaseUpgrade, updatePublishedRelease } from './ha-release-update.mjs';
+import { verifyInstalledWallpapers } from './ha-acceptance-wallpapers.mjs';
 
 const hacsReceipt = process.env.BAYIT_QA_HACS_RECEIPT;
 const marketplaceReceipt = process.env.BAYIT_QA_MARKETPLACE_RECEIPT;
 assert.ok(!(hacsReceipt && marketplaceReceipt), 'Select only one package installation path');
 const releaseReceipt = hacsReceipt ?? marketplaceReceipt;
+const previousReceipt = process.env.BAYIT_QA_PREVIOUS_RELEASE_RECEIPT;
+assert.ok(!previousReceipt || releaseReceipt, 'An update fixture needs both release receipts');
 const installRelease = marketplaceReceipt ? installMarketplaceRelease : installPublishedRelease;
 const base = fixtureOrigin(process.env.BAYIT_QA_URL);
 const tokens = await onboard(base, process.env.BAYIT_QA_MARKER);
@@ -26,20 +30,18 @@ try {
     const config = await api.command('get_config');
     return config.state === 'RUNNING';
   }, { timeout: 180000 });
+  const targetRelease = releaseReceipt && JSON.parse(await readFile(releaseReceipt, 'utf8'));
+  const previousRelease = previousReceipt && JSON.parse(await readFile(previousReceipt, 'utf8'));
+  if (previousRelease) assertReleaseUpgrade(previousRelease, targetRelease);
   const fixture = await seedLovelace(api, { registerModule: !releaseReceipt });
-  const resourceUrl = releaseReceipt
-    ? await installRelease(api, base, JSON.parse(await readFile(releaseReceipt, 'utf8')))
-    : RESOURCE_URL;
-  const browserModuleUrl = new URL(resourceUrl, base).href;
-  const distribution = new URL('../dist/', import.meta.url);
-  const wallpapers = (await readdir(distribution)).filter(name => /^bayit9-wallpaper-[a-z0-9-]+-(?:full|preview)-[0-9a-f]{12}\.webp$/.test(name));
-  await Promise.all(wallpapers.map(async name => {
-    const expected = await readFile(new URL(name, distribution));
-    const actual = await fetch(new URL(name, browserModuleUrl), { redirect: 'error', signal: AbortSignal.timeout(15000) });
-    assert.ok(actual.ok, 'Missing installed wallpaper ' + name);
-    assert.deepEqual(Buffer.from(await actual.arrayBuffer()), expected, name + ' differs from the release');
-  }));
-  console.log('Synthetic Home Assistant ' + api.version + ' loaded the module and ' + wallpapers.length + ' wallpaper assets');
+  const resourceUrl = releaseReceipt ? await installRelease(api, base, previousRelease || targetRelease) : RESOURCE_URL;
+  let browserModuleUrl = new URL(resourceUrl, base).href;
+  if (!releaseReceipt) {
+    const moduleBytes = await readFile(new URL('../dist/bayit-9.js', import.meta.url));
+    const count = await verifyInstalledWallpapers(browserModuleUrl, moduleBytes);
+    assert.ok(count > 0, 'The local build must reference its bundled photo wallpapers');
+  }
+  console.log('Synthetic Home Assistant ' + api.version + ' loaded the module and its wallpaper assets');
 
   browser = await chromium.launch();
   const createContext = async viewport => {
@@ -88,6 +90,37 @@ try {
   const card = page.locator('bayit-dashboard');
   await card.getByRole('heading', { name: 'Bayit 9', exact: true, level: 1 }).waitFor();
   const roomButton = card.getByRole('button', { name: fixture.room, exact: true });
+  if (previousRelease) {
+    const configRequest = { url_path: dashboard.url_path, force: true };
+    const original = await api.command('lovelace/config', configRequest);
+    const configured = { ...original, strategy: {
+      ...original.strategy, layout: 'header',
+      room_shortcuts: { ...original.strategy.room_shortcuts, [fixture.area]: [fixture.entity] },
+    } };
+    await api.command('lovelace/config/save', { url_path: dashboard.url_path, config: configured });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const existingLayout = card.locator('.shell[data-layout="header"]');
+    const existingShortcut = card.locator('.quick-button[data-entity="' + fixture.entity + '"]');
+    await existingLayout.waitFor();
+    await existingShortcut.waitFor();
+    assert.ok(moduleResponses.includes(200) || moduleResponses.includes(304),
+      'The browser did not load the installed previous release');
+
+    const resource = await updatePublishedRelease(api, base, {
+      platform: marketplaceReceipt ? 'marketplace' : 'hacs',
+      previous: previousRelease, target: targetRelease, resourceUrl,
+    });
+    browserModuleUrl = new URL(resource, base).href;
+    moduleResponses.length = 0;
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await existingLayout.waitFor();
+    await existingShortcut.waitFor();
+    assert.ok(moduleResponses.includes(200) || moduleResponses.includes(304),
+      'The existing dashboard did not load the updated release');
+    assert.deepEqual(await api.command('lovelace/config', configRequest), configured,
+      'The package update changed the existing Lovelace configuration');
+    console.log('Native update preserved the existing dashboard, layout, and shortcut');
+  }
   await roomButton.click();
   const room = card.getByRole('dialog', { name: fixture.room, exact: true });
   const device = room.locator('[data-entity="' + fixture.entity + '"]');
@@ -214,6 +247,7 @@ try {
     }
   }
   const editor = page.locator('dialog-dashboard-strategy-editor');
+  await editor.getByText('General', { exact: true }).click();
   const editorTitle = editor.getByLabel('Dashboard title', { exact: true });
   await editorTitle.fill('Bayit 9 Test Home');
   await editorTitle.blur();
@@ -227,7 +261,7 @@ try {
 
   await settings.click();
   await appearance.getByRole('button', { name: 'Customize home', exact: true }).click();
-  await setup.getByText('Appearance', { exact: true }).click();
+  await setup.getByText('Shared appearance settings', { exact: true }).click();
   await setup.getByRole('checkbox', { name: 'Hide Home Assistant chrome on this dashboard' }).check();
   await setup.getByRole('button', { name: 'Save dashboard', exact: true }).click();
   await poll('full-screen preference persisted', async () => {

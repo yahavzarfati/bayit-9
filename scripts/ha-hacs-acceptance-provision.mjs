@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { fixtureOrigin, poll, RESOURCE_URL } from './ha-acceptance-provision.mjs';
+import { verifyInstalledWallpapers } from './ha-acceptance-wallpapers.mjs';
 
 export const HACS_VERSION = '2.0.5';
 const FILE_NAME = 'bayit-9.js';
@@ -77,6 +78,13 @@ export async function verifyPublishedRelease(repository, tag, { token, request =
   assert.equal(bytes.byteLength, asset.size, 'GitHub release asset size differs from its metadata');
   const digest = bundleDigest(bytes);
   if (asset.digest) assert.equal(digest, asset.digest, 'GitHub release asset does not match its published digest');
+  const taggedUrl = 'https://raw.githubusercontent.com/' + repo.full_name + '/refs/tags/' +
+    encodeURIComponent(tag) + '/dist/' + FILE_NAME;
+  const tagged = await request(taggedUrl, { redirect: 'error', signal: AbortSignal.timeout(60000) })
+    .catch(() => { throw new Error('Could not read dist/bayit-9.js from the public release tag'); });
+  if (!tagged.ok) throw new Error('The tagged dist/bayit-9.js returned HTTP ' + tagged.status);
+  const taggedDigest = bundleDigest(new Uint8Array(await tagged.arrayBuffer()));
+  assert.equal(digest, taggedDigest, 'The release asset differs from dist/bayit-9.js at the exact tag');
   return { ...target, prerelease: release.prerelease, digest };
 }
 
@@ -162,8 +170,10 @@ export async function installPublishedRelease(api, url, verifiedRelease, { reque
     redirect: 'error', signal: AbortSignal.timeout(15000),
   });
   assert.ok(installedAsset.ok, 'The HACS-created module did not return HTTP success');
-  const downloadedDigest = bundleDigest(new Uint8Array(await installedAsset.arrayBuffer()));
+  const installedBytes = Buffer.from(await installedAsset.arrayBuffer());
+  const downloadedDigest = bundleDigest(installedBytes);
   assert.equal(downloadedDigest, digest, 'The HACS-served module differs from the published release asset');
+  await verifyInstalledWallpapers(moduleUrl, installedBytes, { request });
   assertHacsEnabled(await hacsCommand(api, 'hacs/info'));
   return moduleUrl.pathname + moduleUrl.search;
 }

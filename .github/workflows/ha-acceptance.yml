@@ -10,6 +10,7 @@ on:
       - 'scripts/**'
       - 'test/**'
       - 'dist/bayit-9.js'
+      - 'dist/bayit9-wallpaper-*.webp'
       - 'package*.json'
       - 'hacs.json'
       - '.github/workflows/ha-acceptance.yml'

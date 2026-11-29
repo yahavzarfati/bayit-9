@@ -383,7 +383,13 @@ function supportedActions(config, states, record, timer, nowMs, roomBoilerQuickP
     case "fan":
       if (supports(FAN.on)) add("turn_on");
       if (supports(FAN.off)) add("turn_off");
-      if (supports(FAN.speed)) add("set_percentage", { min: 0, max: 100, step: 1 });
+      if (supports(FAN.speed)) {
+        const step = attributes.percentage_step;
+        const count = Number.isFinite(step) && step > 1 && step <= 100 ? Math.round(100 / step) : 100;
+        const percentages = count < 100
+          ? Array.from({ length: count + 1 }, (_, index) => Math.floor(index * 100 / count)) : null;
+        add("set_percentage", { min: 0, max: 100, step: 1, ...(percentages && { percentages }) });
+      }
       if (supports(FAN.preset)) options("set_preset_mode", attributes.preset_modes);
       break;
     case "climate":
@@ -666,9 +672,10 @@ function expectedState(config, action, value, states) {
   const state = target => ({ entity: config.entity, state: target });
   switch (action) {
     case "turn_on":
-      if (config.domain === 'climate' && config.room_climate_power === true) {
+      if (config.domain === "climate") {
         return { entity: config.entity, anyState: HVAC_MODES.slice(1) };
       }
+      if (config.domain === "water_heater") return { entity: config.entity, excludedState: "off" };
       return ["light", "switch", "fan", "automation", "input_boolean"].includes(config.domain) ? state("on") : null;
     case "turn_off":
     case "stop_script":
@@ -692,7 +699,7 @@ function expectedState(config, action, value, states) {
       return ["opening", "closing"].includes(states?.[config.entity]?.state)
         ? { entity: config.entity, anyState: ["open", "closed"] } : null;
     case "set_position":
-      return attribute("current_position", value);
+      return { ...attribute("current_position", value), state: value === 0 ? "closed" : "open" };
     case "set_brightness":
       return value === 0 ? state("off") : {
         ...attribute("brightness", Math.round(value * 255 / 100), 2), state: "on",
@@ -701,7 +708,7 @@ function expectedState(config, action, value, states) {
     case "set_effect":
       return { ...attribute(PARAMETER[action], value), state: "on" };
     case "set_percentage":
-      return value === 0 ? state("off") : attribute("percentage", value);
+      return value === 0 ? state("off") : { ...attribute("percentage", value), state: "on" };
     case "lock":
       return state("locked");
     case "unlock":
@@ -765,7 +772,7 @@ export function planDeviceAction(config, states, actionId, value,
     if (!value || !validNumber(value.low, action) || !validNumber(value.high, action) || value.low > value.high) {
       throw new DeviceControlError("invalid_value", "The selected temperature range is invalid.");
     }
-  } else if (action.options ? !action.options.includes(value) :
+  } else if (action.options ? !action.options.includes(value) : action.percentages ? !action.percentages.includes(value) :
     action.min !== undefined && !validNumber(value, action)) {
     throw new DeviceControlError("invalid_value", "The selected value is outside the published device options.");
   }
@@ -905,6 +912,7 @@ function observed(expected, states) {
     if (endpoint.sawPosition && (!trustworthy || position !== endpoint.position)) return false;
   }
   if (expected.state !== undefined && expected.state !== record.state) return false;
+  if (expected.excludedState === record.state) return false;
   if (expected.anyState && !expected.anyState.includes(record.state)) return false;
   if (expected.formerScriptRun !== undefined && record.state !== "on") {
     const started = record.attributes?.last_triggered;

@@ -14,11 +14,12 @@ const fixture = `<!doctype html><meta charset="utf-8">
   .shell { position: relative; height: 100dvh; }
   .room { position: absolute; }
   .room-light-background { left: 8%; top: 16%; }
-  .room-dark-background { right: 6%; bottom: 14%; }
+  .room-dark-background, .notice { position: absolute; right: 6%; bottom: 14%; }
 </style>
 <div class="shell">
   <div class="room room-light-background"><div class="room-title">Studio</div></div>
   <div class="room room-dark-background"><div class="room-title">Garden</div></div>
+  <div class="notice" data-role="page-notice" role="status"></div>
 </div>
 <script type="module">
   import { createWallpaperController, wallpaperStyles } from '/wallpapers.js';
@@ -65,11 +66,16 @@ try {
         { mode: 'light', text: 'rgb(255, 255, 255)', fill: 'rgba(0, 0, 0, 0)' },
       ];
       assert.deepEqual(await roomInks(), expected);
+      const notice = page.locator('[data-role=page-notice]');
+      await notice.evaluate(element => { element.textContent = 'Done'; });
+      await page.locator('.notice[data-wallpaper-ink=light]').waitFor();
+      assert.equal(await notice.evaluate(element => getComputedStyle(element).color), 'rgb(255, 255, 255)');
       await page.setViewportSize({ width: 320, height: 710 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       assert.deepEqual(await roomInks(), expected);
       await page.evaluate(() => wallpaper.apply('jade'));
       assert.ok((await roomInks()).every(room => room.mode === undefined));
+      assert.equal(await notice.getAttribute('data-wallpaper-ink'), null);
       await page.evaluate(() => wallpaper.apply('ink_on_paper'));
       assert.deepEqual(await roomInks(), expected);
       await page.close();

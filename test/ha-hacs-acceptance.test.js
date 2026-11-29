@@ -6,16 +6,20 @@ import { HACS_VERSION, installPublishedRelease, verifyPublishedRelease } from '.
 const repository = 'synthetic-owner/bayit-9';
 const tag = 'v0.1.0';
 const base = 'http://127.0.0.1:18123';
-const bundle = 'export const synthetic = true;';
+const wallpaper = Buffer.from('RIFF0000WEBPsynthetic asset');
+const fingerprint = createHash('sha256').update(wallpaper).digest('hex').slice(0, 12);
+const wallpaperName = 'bayit9-wallpaper-synthetic-old-release-preview-' + fingerprint + '.webp';
+const bundle = 'export const wallpaper = ' + JSON.stringify(wallpaperName) + ';';
 const digest = 'sha256:' + createHash('sha256').update(bundle).digest('hex');
 const token = 'synthetic-test-credential';
 const published = { repository, tag, digest, prerelease: false };
 const assetUrl = 'https://github.com/' + repository + '/releases/download/' + tag + '/bayit-9.js';
+const taggedUrl = 'https://raw.githubusercontent.com/' + repository + '/refs/tags/' + tag + '/dist/bayit-9.js';
 const nativeUrl = '/hacsfiles/bayit-9/bayit-9.js?hacstag=123010';
 const enabled = { version: HACS_VERSION, startup: false, stage: 'running', lovelace_mode: 'auto-gen' };
 const readiness = { timeout: 1000, interval: 0 };
 
-function githubFixture({ privateRepo = false, overrideDigest, remaining = 990 } = {}) {
+function githubFixture({ privateRepo = false, overrideDigest, taggedBundle = bundle, remaining = 990 } = {}) {
   const calls = [];
   const request = async (url, options) => {
     const parsed = new URL(url);
@@ -26,6 +30,11 @@ function githubFixture({ privateRepo = false, overrideDigest, remaining = 990 } 
       assert.equal(auth, undefined);
       assert.equal(options.redirect, 'follow');
       return new Response(bundle);
+    }
+    if (url === taggedUrl) {
+      assert.equal(auth, undefined);
+      assert.equal(options.redirect, 'error');
+      return new Response(taggedBundle);
     }
     assert.equal(parsed.origin, 'https://api.github.com');
     assert.equal(options.redirect, 'error');
@@ -62,7 +71,7 @@ test('GitHub release preflight keeps the credential off anonymous downloads and 
   const { calls, request } = githubFixture();
   const receipt = await verifyPublishedRelease(repository, tag, { token, request });
   assert.deepEqual(receipt, published);
-  assert.deepEqual(calls.filter(item => !item.auth), [{ url: assetUrl, auth: undefined }]);
+  assert.deepEqual(calls.filter(item => !item.auth).map(item => item.url), [assetUrl, taggedUrl]);
   for (const path of ['/git/trees/2.0.5', '/contents/custom_components/hacs/manifest.json?ref=2.0.5', '/releases/tags/2.0.5']) {
     assert.ok(calls.some(item => item.url === 'https://api.github.com/repos/hacs/integration' + path &&
       item.auth === 'token ' + token));
@@ -76,16 +85,19 @@ test('HACS release preflight stops at private repository metadata before request
   assert.equal(calls[0].auth, 'Bearer ' + token);
 });
 
-test('HACS release preflight rejects incorrect release bytes and an exhausted credential', async () => {
+test('HACS release preflight rejects release byte mismatches and an exhausted credential', async () => {
   await assert.rejects(verifyPublishedRelease(repository, tag, {
     token, request: githubFixture({ overrideDigest: 'sha256:' + '0'.repeat(64) }).request,
   }), /published digest/);
+  await assert.rejects(verifyPublishedRelease(repository, tag, {
+    token, request: githubFixture({ taggedBundle: 'older bundle' }).request,
+  }), /differs from dist\/bayit-9\.js at the exact tag/);
   await assert.rejects(verifyPublishedRelease(repository, tag, {
     token, request: githubFixture({ remaining: 0 }).request,
   }), /no remaining Core requests/);
 });
 
-function nativeFixture({ existing = [], overrideBundle = bundle, errorForAdd, disabledReason } = {}) {
+function nativeFixture({ existing = [], overrideBundle = bundle, missingWallpaper = false, errorForAdd, disabledReason } = {}) {
   const calls = [];
   let state = 0;
   const api = {
@@ -123,9 +135,12 @@ function nativeFixture({ existing = [], overrideBundle = bundle, errorForAdd, di
     },
   };
   const request = async (url, options) => {
-    assert.equal(url, base + nativeUrl);
     assert.equal(options.redirect, 'error');
-    return new Response(overrideBundle);
+    assert.equal(options.headers, undefined);
+    if (url === base + nativeUrl) return new Response(overrideBundle);
+    assert.equal(url, base + '/hacsfiles/bayit-9/' + wallpaperName);
+    if (missingWallpaper) return new Response(null, { status: 404 });
+    return new Response(wallpaper);
   };
   return { api, request, calls };
 }
@@ -170,6 +185,12 @@ test('HACS acceptance rejects preloaded modules, disablement, and package byte m
     const { api, request } = nativeFixture(settings);
     await assert.rejects(installPublishedRelease(api, base, published, { request, readiness }), message);
   }
+});
+
+test('HACS acceptance rejects a selected release whose referenced wallpaper was not installed', async () => {
+  const { api, request } = nativeFixture({ missingWallpaper: true });
+  await assert.rejects(installPublishedRelease(api, base, published, { request, readiness }),
+    /Missing installed wallpaper .*synthetic-old-release-preview.*HTTP 404/);
 });
 
 test('HACS WebSocket rejection omits upstream error details', async () => {

@@ -349,11 +349,21 @@ try {
       const picker = page.getByLabel('Artwork and playback source', { exact:true });
       assert.equal(await picker.inputValue(), '');
       await picker.selectOption('media_player.fixture_other');
-      const icon = page.getByLabel('Fallback artwork icon', { exact:true });
-      await icon.fill('mdi:play-box-outline');
-      await icon.press('Tab');
+      const icon = page.getByRole('button', { name:'Fallback artwork icon', exact:true });
+      const keyboard = page.locator('.bayit-icon-keyboard').filter({ has:icon });
+      await icon.click();
+      assert.equal(await keyboard.locator('input, ha-icon-picker').count(), 0);
+      await keyboard.locator('.bayit-icon-category[data-icon-category="media"]').click();
+      await keyboard.locator('.bayit-icon-option[data-icon-choice="mdi:play-box-outline"]').click();
       assert.deepEqual(await page.evaluate(() => tracker.draft.toolbar[0].media_stage),
         { source_entity:'media_player.fixture_other', fallback_icon:'mdi:play-box-outline' });
+      assert.equal(await icon.getAttribute('aria-expanded'), 'false');
+      await icon.click();
+      assert.equal(await keyboard.locator('.bayit-icon-option[data-icon-choice="mdi:play-box-outline"]')
+        .getAttribute('aria-pressed'), 'true');
+      await keyboard.locator('.bayit-icon-reset').click();
+      assert.deepEqual(await page.evaluate(() => tracker.draft.toolbar[0].media_stage),
+        { source_entity:'media_player.fixture_other' });
       await picker.selectOption('');
       assert.equal(await page.evaluate(() => tracker.draft.toolbar[0].media_stage), undefined);
       assert.deepEqual(errors, []);

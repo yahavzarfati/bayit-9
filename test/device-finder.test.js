@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterFinderEntries, finderFavoritesStorageKey, finderTitle, indexFinderEntries, readFinderFavorites } from '../src/device-finder.js';
+import { filterFinderEntries, finderFavoritesStorageKey, finderTitle, getFinderFavorites, indexFinderEntries,
+  isFinderFavorite, readFinderFavorites, toggleFinderFavorite, watchFinderFavorites } from '../src/device-finder.js';
 
 const inventory = {
   rooms: [
@@ -79,4 +80,68 @@ test('one entity included in two rooms keeps the distinct Bayit destinations', (
   assert.deepEqual(keys(filterFinderEntries(entries, { filter: 'devices', query: 'shared lamp' })),
     ['device/room-1/light.shared', 'device/room-2/light.shared']);
   assert.deepEqual(keys(filterFinderEntries(entries, { filter: 'rooms', query: 'room 2' })), ['room/room-2']);
+});
+
+function favoriteBrowser() {
+  const items = new Map();
+  const view = new EventTarget();
+  view.CustomEvent = CustomEvent;
+  view.localStorage = {
+    getItem: key => items.get(key) ?? null,
+    setItem: (key, value) => items.set(key, value),
+  };
+  const ownerDocument = { defaultView: view };
+  return { view, ownerDocument };
+}
+
+test('switcher and room can read the existing per-user pins, sharing a single visible result list', () => {
+  const { view, ownerDocument } = favoriteBrowser();
+  const options = { ownerDocument, scope:'bayit', userId:'alice', locale:'he', inventory };
+  const storageKey = finderFavoritesStorageKey(options.scope, options.userId);
+  view.localStorage.setItem(storageKey, JSON.stringify([
+    'device/bathroom/switch.ir_heater', 'room/kitchen', 'device/kitchen/cover.kitchen_left',
+    'device/kitchen/light.restricted',
+  ]));
+  assert.deepEqual(keys(getFinderFavorites(options)), [
+    'device/bathroom/switch.ir_heater', 'room/kitchen', 'device/kitchen/cover.kitchen_left',
+  ]);
+  assert.deepEqual(keys(getFinderFavorites({ ...options, roomId:'kitchen' })), ['device/kitchen/cover.kitchen_left']);
+  assert.deepEqual(getFinderFavorites({ ...options, userId:'bob' }), []);
+  assert.deepEqual(getFinderFavorites({ ...options, scope:'second-dashboard' }), []);
+});
+
+test('toggle notifies only the matching view subscribers and saves the shared pin once', () => {
+  const { view, ownerDocument } = favoriteBrowser();
+  const options = { ownerDocument, scope:'bayit', userId:'alice', roomId:'kitchen', entityId:'cover.kitchen_left' };
+  const seen = [];
+  const stop = watchFinderFavorites(options, () => seen.push(isFinderFavorite(options)));
+  const stopOther = watchFinderFavorites({ ...options, userId:'bob' }, () => seen.push('other user'));
+  assert.equal(toggleFinderFavorite(options), true);
+  assert.equal(toggleFinderFavorite({ ...options, roomId:'/' }), false);
+  assert.equal(toggleFinderFavorite({ ...options, userId:undefined }), false);
+  assert.equal(toggleFinderFavorite(options), false);
+  assert.deepEqual(seen, [true, false]);
+
+  const storageKey = finderFavoritesStorageKey(options.scope, options.userId);
+  view.localStorage.setItem(storageKey, JSON.stringify(['device/kitchen/cover.kitchen_left']));
+  const emitStorage = storageArea => view.dispatchEvent(Object.assign(new Event('storage'), { key:storageKey, storageArea }));
+  emitStorage({});
+  emitStorage(view.localStorage);
+  assert.deepEqual(seen, [true, false, true]);
+  stop();
+  stopOther();
+  toggleFinderFavorite(options);
+  assert.deepEqual(seen, [true, false, true]);
+});
+
+test('blocked local storage retains pins in the current browser window and per signed-in user', () => {
+  const { view, ownerDocument } = favoriteBrowser();
+  view.localStorage.setItem = () => { throw new Error('Storage disabled'); };
+  const options = { ownerDocument, scope:'bayit', userId:'alice', inventory, roomId:'kitchen' };
+  assert.equal(toggleFinderFavorite(options), true);
+  assert.equal(isFinderFavorite(options), true);
+  assert.deepEqual(keys(getFinderFavorites({ ...options, roomId:undefined })), ['room/kitchen']);
+  assert.equal(isFinderFavorite({ ...options, userId:'bob' }), false);
+  assert.equal(toggleFinderFavorite(options), false);
+  assert.equal(isFinderFavorite(options), false);
 });

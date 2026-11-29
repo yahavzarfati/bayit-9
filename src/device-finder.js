@@ -134,6 +134,88 @@ export function readFinderFavorites(value) {
   }
 }
 
+const favoritesChanged = 'bayit9-finder-favorites-changed';
+const temporaryFavorites = new WeakMap();
+
+function loadFavorites(view, storageKey) {
+  if (!view || !storageKey) return new Set();
+  const temporary = temporaryFavorites.get(view)?.get(storageKey);
+  if (temporary) return new Set(temporary);
+  try { return readFinderFavorites(view.localStorage.getItem(storageKey)); }
+  catch { return new Set(); }
+}
+
+function favoriteKey(room, entity) {
+  if (typeof room !== 'string' || !roomId.test(room)) return undefined;
+  if (entity === undefined) return roomKey(room);
+  if (typeof entity === 'string' && entityId.test(entity)) return deviceKey(room, entity);
+}
+
+function toggleFavorite(favorites, key) {
+  if (favorites.delete(key)) return false;
+  if (favorites.size < maxFavorites) favorites.add(key);
+  return favorites.has(key);
+}
+
+export function isFinderFavorite({ ownerDocument, scope, userId, roomId: room, entityId: entity }) {
+  const key = favoriteKey(room, entity);
+  return Boolean(key && loadFavorites(ownerDocument.defaultView, finderFavoritesStorageKey(scope, userId)).has(key));
+}
+
+export function toggleFinderFavorite({ ownerDocument, scope, userId, roomId: room, entityId: entity }) {
+  const view = ownerDocument.defaultView;
+  const storageKey = finderFavoritesStorageKey(scope, userId);
+  const key = favoriteKey(room, entity);
+  if (!view || !storageKey || !key || key.length > 300) return false;
+
+  const favorites = loadFavorites(view, storageKey);
+  const previous = favorites.has(key);
+  const pressed = toggleFavorite(favorites, key);
+  if (pressed === previous) return pressed;
+  try {
+    view.localStorage.setItem(storageKey, JSON.stringify([...favorites]));
+    temporaryFavorites.get(view)?.delete(storageKey);
+  } catch {
+    if (!temporaryFavorites.has(view)) temporaryFavorites.set(view, new Map());
+    temporaryFavorites.get(view).set(storageKey, favorites);
+  }
+  view.dispatchEvent(new view.CustomEvent(favoritesChanged, { detail: storageKey }));
+  return pressed;
+}
+
+export function watchFinderFavorites({ ownerDocument, scope, userId }, onChange) {
+  const view = ownerDocument.defaultView;
+  const storageKey = finderFavoritesStorageKey(scope, userId);
+  if (!view || !storageKey) return () => {};
+  const local = event => {
+    if (event.detail === storageKey) onChange();
+  };
+  const external = event => {
+    if (event.key !== storageKey && event.key !== null) return;
+    try { if (event.storageArea !== view.localStorage) return; }
+    catch { return; }
+    temporaryFavorites.get(view)?.delete(storageKey);
+    onChange();
+  };
+  view.addEventListener(favoritesChanged, local);
+  view.addEventListener('storage', external);
+  return () => {
+    view.removeEventListener(favoritesChanged, local);
+    view.removeEventListener('storage', external);
+  };
+}
+
+export function selectFinderFavorites(entries, favorites, room) {
+  const visible = new Map(entries.filter(entry => room === undefined || (entry.type === 'device' && entry.room === room))
+    .map(entry => [entry.key, entry]));
+  return [...favorites].map(key => visible.get(key)).filter(Boolean);
+}
+
+export function getFinderFavorites({ ownerDocument, scope, userId, locale, inventory, roomId: room }) {
+  const favorites = loadFavorites(ownerDocument.defaultView, finderFavoritesStorageKey(scope, userId));
+  return favorites.size ? selectFinderFavorites(indexFinderEntries(inventory, locale), favorites, room) : [];
+}
+
 const styles = `
   .device-finder {
     display: grid; gap: 10px; padding: 2px;
@@ -222,7 +304,9 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
 
   const element = make('section', 'device-finder');
   const style = make('style', '', styles);
-  const search = make('div', 'device-finder-search');
+  const search = make('form', 'device-finder-search');
+  search.setAttribute('role', 'search');
+  search.setAttribute('aria-label', words.title);
   const input = make('input');
   input.type = 'search';
   input.value = state?.query ?? '';
@@ -244,6 +328,7 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
   for (const key of filters) {
     const tab = button('', words[key]);
     tab.addEventListener('click', () => {
+      pendingFocus = undefined;
       mode = key;
       limit = pageSize;
       render();
@@ -258,18 +343,19 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
   const results = make('div', 'device-finder-results');
   element.append(style, search, tabs, count, results);
 
+  const favoriteScope = { ownerDocument, scope, userId };
   const storageKey = finderFavoritesStorageKey(scope, userId);
-  let stored;
-  try { if (storageKey) stored = view?.localStorage.getItem(storageKey); } catch {}
-  let favorites = readFinderFavorites(stored);
+  let favorites = loadFavorites(view, storageKey);
   let entries = [];
   let signature;
   let mode = filters.includes(state?.mode) ? state.mode : 'all';
   let limit = state?.limit ?? pageSize;
   let disposed = false;
+  let pendingFocus;
 
-  function focusTarget(target) {
+  function focusTarget(target, reveal = false) {
     target?.focus({ preventScroll: true });
+    if (reveal) target?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   function updatePin(control, entry) {
@@ -285,6 +371,7 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
   function entryRow(entry, focusables) {
     const row = make('li', 'device-finder-row');
     const open = button('device-finder-open');
+    open.setAttribute('aria-haspopup', 'dialog');
     const caption = make('span', 'device-finder-caption');
     const name = make('span', '', entry.name);
     name.dir = 'auto';
@@ -296,21 +383,21 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
       caption.append(subtitle);
     }
     open.append(icon(entry.icon || (entry.type === 'room' ? 'mdi:door-open' : 'mdi:information-outline')), caption);
-    open.addEventListener('click', () => {
+    open.addEventListener('click', activation => {
       if (disposed) return;
-      if (entry.type === 'room') onRoom(entry.room, open);
-      else onDevice(entry.room, entry.entity, open);
+      if (entry.type === 'room') onRoom(entry.room, open, activation);
+      else onDevice(entry.room, entry.entity, open, activation);
     });
     const pin = button('device-finder-pin');
     pin.append(icon('mdi:star-outline'));
     updatePin(pin, entry);
     pin.addEventListener('click', () => {
       if (disposed) return;
-      if (favorites.has(entry.key)) favorites.delete(entry.key);
-      else if (favorites.size < maxFavorites) favorites.add(entry.key);
-      else return;
-      try { if (storageKey) view?.localStorage.setItem(storageKey, JSON.stringify([...favorites])); } catch {}
-      render();
+      if (storageKey) toggleFinderFavorite({ ...favoriteScope, roomId: entry.room, entityId: entry.entity });
+      else {
+        toggleFavorite(favorites, entry.key);
+        render();
+      }
     });
     for (const [action, control] of [['open', open], ['pin', pin]]) {
       const key = entry.key + '/' + action;
@@ -321,7 +408,7 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
     return row;
   }
 
-  function render() {
+  function render(previouslyVisible) {
     if (disposed) return;
     clear.hidden = !input.value;
     for (const [key, tab] of tabButtons) tab.setAttribute('aria-pressed', String(key === mode));
@@ -333,10 +420,16 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
     const liveText = words.count.replace('{count}', String(matched.length));
     if (count.textContent !== liveText) count.textContent = liveText;
     const nextResults = ownerDocument.createDocumentFragment();
+    let firstNewResult;
 
     function addList(parent, members) {
       const list = make('ul', 'device-finder-list');
-      for (const entry of members) list.append(entryRow(entry, focusables));
+      for (const entry of members) {
+        list.append(entryRow(entry, focusables));
+        if (!firstNewResult && previouslyVisible && !previouslyVisible.has(entry.key)) {
+          firstNewResult = focusables.get(entry.key + '/open');
+        }
+      }
       parent.append(list);
     }
 
@@ -373,12 +466,19 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
       focusables.set('more', more);
       more.addEventListener('click', () => {
         limit += pageSize;
-        render();
+        render(new Set(visible.map(entry => entry.key)));
       });
       nextResults.append(more);
     }
     results.replaceChildren(nextResults);
-    if (previousFocus) focusTarget(focusables.get(previousFocus) || tabButtons.get(mode));
+    if (pendingFocus && active !== tabButtons.get(mode)) pendingFocus = undefined;
+    const restored = pendingFocus && focusables.get(pendingFocus.key);
+    if (restored) {
+      pendingFocus.beforeFocus?.();
+      pendingFocus = undefined;
+      focusTarget(restored);
+    } else if (firstNewResult) focusTarget(firstNewResult, true);
+    else if (previousFocus) focusTarget(focusables.get(previousFocus) || tabButtons.get(mode));
   }
 
   function refresh() {
@@ -391,15 +491,19 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
     render();
   }
 
-  const syncFavorites = event => {
-    if (event.key !== storageKey && event.key !== null) return;
-    favorites = readFinderFavorites(event.newValue);
+  const stopWatchingFavorites = watchFinderFavorites(favoriteScope, () => {
+    favorites = loadFavorites(view, storageKey);
     render();
-  };
+  });
 
   input.addEventListener('input', () => {
+    pendingFocus = undefined;
     limit = pageSize;
     render();
+  });
+  search.addEventListener('submit', event => {
+    event.preventDefault();
+    focusTarget(results.querySelector('.device-finder-open'), true);
   });
   clear.addEventListener('click', () => {
     input.value = '';
@@ -407,17 +511,23 @@ export function createDeviceFinder({ ownerDocument, locale, scope, userId, state
     render();
     focusTarget(input);
   });
-  if (storageKey) view?.addEventListener('storage', syncFavorites);
   refresh();
 
   return {
     element,
     refresh,
     focus: () => focusTarget(input),
+    focusResult(key, beforeFocus) {
+      const result = Array.from(results.querySelectorAll('[data-finder-focus]'))
+        .find(control => control.dataset.finderFocus === key);
+      // An alias match may only become available once the registry metadata arrives.
+      pendingFocus = result ? undefined : { key, beforeFocus };
+      focusTarget(result || tabButtons.get(mode));
+    },
     snapshot: () => ({ query: input.value, mode, limit, focused: element.getRootNode().activeElement === input }),
     dispose() {
       disposed = true;
-      if (storageKey) view?.removeEventListener('storage', syncFavorites);
+      stopWatchingFavorites();
     },
   };
 }
