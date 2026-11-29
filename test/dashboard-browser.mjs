@@ -8606,6 +8606,14 @@ async function assertAdditionalAutomaticRoomDevices(browser) {
         assert.deepEqual(await picker.locator('option').evaluateAll(options => options.map(option => option.value)), ['', entity]);
         await picker.selectOption(entity);
         await setup.getByRole('button', { name:words.add, exact:true }).tap();
+        const focus = await search.evaluate(field => {
+          const root = field.getRootNode();
+          return { captionFocused:root.activeElement === root.getElementById(field.getAttribute('aria-labelledby')),
+            query:field.value };
+        });
+        assert.deepEqual(focus, { captionFocused:true, query:'Lounge lamp' },
+          'Adding a device preserves the search context without reopening the software keyboard');
+        await search.tap();
         assert.equal(await search.evaluate(field => field.getRootNode().activeElement === field), true);
       };
       const override = () => page.evaluate(() =>
@@ -16194,7 +16202,9 @@ try {
       await popupAreaTopIs(150);
       // A change to the clipping area's top inset must reposition even at the same viewport size.
       await motionDialog.evaluate(dialog => {
-        dialog.getRootNode().querySelector('.room-scroll').style.marginBlockStart = '14px';
+        const grid = dialog.getRootNode().querySelector('.room-scroll');
+        const currentMargin = parseFloat(getComputedStyle(grid).marginBlockStart);
+        grid.style.marginBlockStart = (currentMargin + 14) + 'px';
         (window.visualViewport ?? window).dispatchEvent(new Event('resize'));
       });
       await popupAreaTopIs(164);
@@ -18918,7 +18928,9 @@ try {
           assert.equal(await placement.textContent(), '');
           await membershipSetup.getByRole('button', { name: 'Add device', exact: true }).tap();
           assert.equal(await deviceSearch.inputValue(), 'Lounge');
-          assert.equal(await deviceSearch.evaluate(control => control.getRootNode().activeElement === control), true);
+          assert.equal(await deviceSearch.evaluate(control =>
+            control.getRootNode().activeElement === control.closest('label').firstElementChild), true,
+          'Adding a device preserves the search without reopening the mobile keyboard');
           const removeLounge = membershipSetup.getByRole('button', { name: 'Remove · Lounge lamp', exact: true });
           await removeLounge.press('Enter');
           assert.equal(await removal.evaluate(control => control.getRootNode().activeElement === control), true);
