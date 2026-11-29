@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { readFile } from 'node:fs/promises';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { chromium, webkit } from 'playwright-core';
 
-const modules = new Map(await Promise.all(['device-finder.js', 'home-navigation.js'].map(async name =>
-  ['/' + name, await readFile(new URL('../src/' + name, import.meta.url))])));
 const fixture = `<!doctype html>
 <html lang="he" dir="rtl" style="color-scheme:dark"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,9 +16,11 @@ const fixture = `<!doctype html>
   ha-icon { display: inline-block; width:20px; height:20px; }
 </style>
 <main id="modal"></main>
-<script type="module">
-import { createDeviceFinder, getFinderFavorites, isFinderFavorite, toggleFinderFavorite } from '/device-finder.js';
-import { createHomeNavigation, createRoomFavorites, createFavoriteButton, navigationStyles } from '/home-navigation.js';
+<script type="module" src="/fixture.js"></script>`;
+
+const script = `
+import { createDeviceFinder, getFinderFavorites, isFinderFavorite, toggleFinderFavorite } from './src/device-finder.js';
+import { createHomeNavigation, createRoomFavorites, createFavoriteButton, navigationStyles } from './src/home-navigation.js';
 const rooms = [{ id: 'kitchen', name: 'מטבח' }, { id: 'garden', name: 'גינה' }];
 const devices = [
   { room: 'kitchen', entity: 'cover.kitchen', name: 'תריס שמאל', available: false },
@@ -78,13 +79,17 @@ window.showRoom = () => {
   update();
   modal.replaceChildren(pin, favorites);
 };
-mount('alice');
-</script>`;
+mount('alice');`;
+
+const { outputFiles: [{ contents: moduleSource }] } = await build({
+  stdin: { contents: script, resolveDir: fileURLToPath(new URL('../', import.meta.url)) },
+  bundle: true, format: 'esm', write: false,
+});
 
 const server = http.createServer((request, response) => {
-  const module = modules.get(request.url);
-  response.setHeader('Content-Type', module ? 'text/javascript' : 'text/html; charset=utf-8');
-  response.end(module ?? fixture);
+  if (request.url === '/fixture.js') {
+    response.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' }).end(moduleSource);
+  } else response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(fixture);
 });
 server.listen(0, '127.0.0.1');
 await once(server, 'listening');

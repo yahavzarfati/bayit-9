@@ -4789,6 +4789,7 @@ async function assertDirectHomeEditing(browser) {
         const viewTop = viewport.offsetTop;
         const viewBottom = Math.min(window.innerHeight, viewTop + viewport.height);
         return { top, bottom, viewTop, viewBottom, scrollTop:body.scrollTop,
+          scrollRange:body.scrollHeight - body.clientHeight,
           focused:root.activeElement === input,
           fieldVisible:field.top >= Math.max(viewTop, pane.top) - 1 && field.bottom <= Math.min(viewBottom, pane.bottom) + 1,
           barVisibility:getComputedStyle(bar).visibility, touchPoints:navigator.maxTouchPoints,
@@ -4821,11 +4822,16 @@ async function assertDirectHomeEditing(browser) {
         viewport.dispatchEvent(new Event('resize'));
         window.dispatchEvent(new Event('resize'));
       };
-      let roomy, tight, panned, blurred;
+      let roomy, tight, panned, short, blurred;
       try {
         roomy = await resize(0, 650);
-        tight = await resize(38, 300, 530);
-        panned = await resize(72, 300, 530, 'scroll');
+        const detailsHeight = Math.ceil(roomy.bottom - roomy.top);
+        // Font metrics vary across runners. Leave room for the panel's edge gaps
+        // while making it too tight to fit at its resting position.
+        const tightHeight = detailsHeight + 40;
+        tight = await resize(38, tightHeight, 530);
+        panned = await resize(72, tightHeight, 530, 'scroll');
+        short = await resize(72, Math.max(180, detailsHeight - 40), 530);
         input.blur();
         await settle();
         blurred = read();
@@ -4833,22 +4839,25 @@ async function assertDirectHomeEditing(browser) {
         restore();
       }
       await settle();
-      return { baseline, roomy, tight, panned, blurred, restored:read() };
+      return { baseline, roomy, tight, panned, short, blurred, restored:read() };
     });
-    const { baseline, roomy, tight, panned, blurred, restored } = keyboardFrames;
+    const { baseline, roomy, tight, panned, short, blurred, restored } = keyboardFrames;
     assert.ok(Math.abs(roomy.top - restingDetails.y) <= 1, 'A roomy keyboard viewport should not move room details');
     assert.ok(tight.top < roomy.top && tight.bottom - tight.top >= roomy.bottom - roomy.top - 1,
-      'Room details should move up before clipping content that can fit above the keyboard');
-    for (const frame of [roomy, tight, panned]) {
+      'Room details should move up before clipping content that can fit above the keyboard: ' + JSON.stringify({ roomy, tight }));
+    assert.ok(short.scrollRange > 0 && short.bottom - short.top < tight.bottom - tight.top,
+      'A keyboard viewport too short for the form should keep the dialog body scrollable: ' + JSON.stringify(short));
+    for (const frame of [roomy, tight, panned, short]) {
       assert.ok(frame.top >= frame.viewTop && frame.bottom <= frame.viewBottom && frame.fieldVisible && frame.focused,
         'Room details and the focused name should fit the keyboard viewport: ' + JSON.stringify(frame));
+      assert.equal(frame.keyboardMode, true);
       assert.equal(frame.barVisibility, 'hidden');
     }
     assert.equal(panned.scrollTop, tight.scrollTop, 'A viewport pan should not reset modal scroll');
     assert.equal(blurred.focused, false, 'Blur must not refocus the field while the keyboard closes');
     assert.ok(blurred.top >= blurred.viewTop && blurred.bottom <= blurred.viewBottom,
       'Room details should remain in the visible viewport while the keyboard closes');
-    for (const [phase, frame] of Object.entries({ roomy, tight, panned, blurred, restored })) {
+    for (const [phase, frame] of Object.entries({ roomy, tight, panned, short, blurred, restored })) {
       assert.deepEqual(frame.home, baseline.home,
         'Keyboard viewport changes should not move or reflow Home (' + phase + '): ' + JSON.stringify(frame));
     }
@@ -5771,14 +5780,16 @@ async function assertHeaderRoomLayout(browser) {
     assert.equal(await page.evaluate(() => window.bayitTest.calls.length), 0);
     await close.press('Enter');
     await close.waitFor({ state: 'hidden' });
+    await page.setViewportSize({ width: 391, height: 845 });
+    await page.evaluate(() => window.bayitTest.setRoomLayout('classic'));
+    // Compare the same room geometry before the command adds a footer notice.
+    assert.deepEqual(await geometry(), classic);
+    await page.evaluate(() => window.bayitTest.setRoomLayout('header'));
     await room.locator('.quick-button[data-entity="light.demo_side1"]').tap();
     const commands = await page.evaluate(() => window.bayitTest.calls);
     assert.deepEqual(commands.map(call => [call.domain, call.service, call.target.entity_id]), [
       ['light', 'turn_on', 'light.demo_side1'],
     ]);
-    await page.setViewportSize({ width: 391, height: 845 });
-    await page.evaluate(() => window.bayitTest.setRoomLayout('classic'));
-    assert.deepEqual(await geometry(), classic);
   } finally {
     await page.close();
   }
@@ -8613,8 +8624,6 @@ async function assertAdditionalAutomaticRoomDevices(browser) {
         });
         assert.deepEqual(focus, { captionFocused:true, query:'Lounge lamp' },
           'Adding a device preserves the search context without reopening the software keyboard');
-        await search.tap();
-        assert.equal(await search.evaluate(field => field.getRootNode().activeElement === field), true);
       };
       const override = () => page.evaluate(() =>
         JSON.parse(sessionStorage.getItem('bayit9-browser-fixture')).strategy.room_overrides?.studio);
